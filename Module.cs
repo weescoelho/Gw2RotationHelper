@@ -70,13 +70,32 @@ namespace Gw2RotationHelper
         protected override void Initialize()
         {
             Logger.Info("Gw2RotationHelper initializing.");
-            _profilesPath = Path.Combine(DirectoriesManager.GetFullDirectoryPath("profiles"), "profiles.json");
-            Directory.CreateDirectory(Path.GetDirectoryName(_profilesPath));
+
+            var profilesDir = SafeGetDirectory("profiles");
+            Directory.CreateDirectory(profilesDir);
+            _profilesPath = Path.Combine(profilesDir, "profiles.json");
 
             _skillCatalog = new SkillCatalogService(Gw2ApiManager, DirectoriesManager);
             _keybindService = new KeybindService();
             _parser = new RotationDslParser(_skillCatalog);
             _engine = new RotationEngine(_keybindService);
+        }
+
+        private string SafeGetDirectory(string name)
+        {
+            try
+            {
+                var dir = DirectoriesManager?.GetFullDirectoryPath(name);
+                if (!string.IsNullOrWhiteSpace(dir)) return dir;
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn(ex, $"Could not resolve module directory '{name}'. Using fallback.");
+            }
+
+            var fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Blish HUD", "modules", "gw2-rotation-helper", name);
+            return fallback;
         }
 
         protected override async Task LoadAsync()
