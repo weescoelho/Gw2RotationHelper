@@ -1,0 +1,17 @@
+{
+  "name": "GW2 Rotation Helper",
+  "version": "0.1.0",
+  "namespace": "Gw2RotationHelper",
+  "package": "Gw2RotationHelper.dll",
+  "manifest_version": 1,
+  "description": "A Hekili-style rotation assistant for Guild Wars 2. Shows a visual, event-driven skill queue overlay driven by your key presses (no automation, no memory reading).",
+  "dependencies": {
+    "bh.blishhud": ">=1.2.0"
+  },
+  "url": "",
+  "contributors": [
+    {
+      "name": "weesc"
+    }
+  ]
+}
