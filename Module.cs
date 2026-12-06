@@ -39,6 +39,7 @@ namespace Gw2RotationHelper
 
         private SkillCatalogService _skillCatalog;
         private KeybindService _keybindService;
+        private IconService _iconService;
         private RotationDslParser _parser;
         private RotationEngine _engine;
 
@@ -77,6 +78,7 @@ namespace Gw2RotationHelper
 
             _skillCatalog = new SkillCatalogService(Gw2ApiManager, DirectoriesManager);
             _keybindService = new KeybindService();
+            _iconService = new IconService();
             _parser = new RotationDslParser(_skillCatalog);
             _engine = new RotationEngine(_keybindService);
         }
@@ -120,7 +122,7 @@ namespace Gw2RotationHelper
 
         protected override void OnModuleLoaded(EventArgs e)
         {
-            _overlay = new HekiliQueueOverlay(_engine, _keybindService)
+            _overlay = new HekiliQueueOverlay(_engine, _keybindService, _iconService)
             {
                 Parent = GameService.Graphics.SpriteScreen,
                 Location = _overlayLocation.Value,
@@ -295,16 +297,16 @@ namespace Gw2RotationHelper
             if (_store.Profiles == null) _store.Profiles = new List<RotationProfile>();
             if (_store.Profiles.Count > 0) return GetActiveProfile();
 
+            // Neutral placeholder (not spec-specific). Edit in the in-game editor to your real rotation.
             var example = new RotationProfile
             {
-                Name = "Example (PRD) - Engineer",
+                Name = "Example - Engineer (edit me)",
                 Profession = "Engineer",
                 RotationText =
+                    "Weapon Swap\n" +
                     "Spear 2 > 3 > 5\n" +
                     "Spear 2\n" +
-                    "Grenade Barrage\n" +
-                    "Shredder Gyro\n" +
-                    "Spear 2 > 2\n"
+                    "Spear 4 > 2\n"
             };
 
             _store.Profiles.Add(example);
@@ -370,6 +372,8 @@ namespace Gw2RotationHelper
 
             _engine = null;
             _parser = null;
+            _iconService?.Dispose();
+            _iconService = null;
             _skillCatalog = null;
 
             Instance = null;

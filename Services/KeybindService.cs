@@ -49,9 +49,25 @@ namespace Gw2RotationHelper.Services
 
         public string GetLabelForSlotName(string slotName)
         {
+            if (string.IsNullOrWhiteSpace(slotName)) return "";
+            // Generic utility slot: show all utility binds instead of guessing a wrong single key
+            if (string.Equals(slotName.Trim(), "Utility", StringComparison.OrdinalIgnoreCase))
+                return GetUtilityLabel();
+
             var slot = ParseSlotName(slotName);
             if (slot == LogicalSlot.None) return "";
             return GetLabel(slot);
+        }
+
+        private string GetUtilityLabel()
+        {
+            var keys = new[] { GetLabel(LogicalSlot.Utility1), GetLabel(LogicalSlot.Utility2), GetLabel(LogicalSlot.Utility3) }
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Distinct()
+                .ToList();
+            if (keys.Count == 0) return "U";
+            if (keys.Count == 1) return keys[0];
+            return string.Join("/", keys);
         }
 
         public static LogicalSlot ParseSlotName(string slotName)
@@ -68,15 +84,13 @@ namespace Gw2RotationHelper.Services
                 case "Utility1": return LogicalSlot.Utility1;
                 case "Utility2": return LogicalSlot.Utility2;
                 case "Utility3": return LogicalSlot.Utility3;
-                case "Utility": return LogicalSlot.Utility1;
+                case "Utility": return LogicalSlot.None; // generic: handled separately
                 case "Elite": return LogicalSlot.Elite;
                 case "Profession1": return LogicalSlot.Profession1;
                 case "Profession2": return LogicalSlot.Profession2;
                 case "Profession3": return LogicalSlot.Profession3;
                 case "Profession4": return LogicalSlot.Profession4;
                 case "Profession5": return LogicalSlot.Profession5;
-                case "Profession6": return LogicalSlot.Profession1;
-                case "Profession7": return LogicalSlot.Profession2;
                 case "WeaponSwap": return LogicalSlot.WeaponSwap;
                 case "Dodge": return LogicalSlot.Dodge;
                 default: return LogicalSlot.None;
@@ -88,10 +102,14 @@ namespace Gw2RotationHelper.Services
         public bool StepMatchesSlot(string stepSlotName, LogicalSlot pressed)
         {
             if (pressed == LogicalSlot.None || string.IsNullOrWhiteSpace(stepSlotName)) return false;
+
+            // Generic utility slot matches any of the 3 utility keys
+            if (string.Equals(stepSlotName.Trim(), "Utility", StringComparison.OrdinalIgnoreCase))
+                return IsUtilitySlot(pressed);
+
             var stepSlot = ParseSlotName(stepSlotName);
             if (stepSlot == LogicalSlot.None) return false;
             if (stepSlot == pressed) return true;
-            if (stepSlotName == "Utility" && IsUtilitySlot(pressed)) return true;
             return false;
         }
 

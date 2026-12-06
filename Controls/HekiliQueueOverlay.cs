@@ -12,14 +12,25 @@ namespace Gw2RotationHelper.Controls
     {
         private readonly RotationEngine _engine;
         private readonly KeybindService _keybinds;
+        private readonly IconService _icons;
 
         private readonly Panel _background;
         private readonly Label _emptyLabel;
 
         private readonly Panel _currentPanel;
+        private readonly Image _currentIcon;
         private readonly Label _currentKeyLabel;
         private readonly Label _currentNameLabel;
-        private readonly List<Label> _nextLabels = new List<Label>();
+
+        private class NextSlot
+        {
+            public Panel Panel;
+            public Image Icon;
+            public Label KeyLabel;
+            public Label NameLabel;
+        }
+
+        private readonly List<NextSlot> _nextSlots = new List<NextSlot>();
 
         private bool _locked;
         private bool _dragging;
@@ -28,12 +39,13 @@ namespace Gw2RotationHelper.Controls
 
         public bool Locked { get => _locked; set { _locked = value; } }
 
-        public HekiliQueueOverlay(RotationEngine engine, KeybindService keybinds)
+        public HekiliQueueOverlay(RotationEngine engine, KeybindService keybinds, IconService icons)
         {
             _engine = engine;
             _keybinds = keybinds;
+            _icons = icons;
 
-            this.Size = new Point(430, 96);
+            this.Size = new Point(500, 100);
             this.Location = new Point(300, 300);
             this.ZIndex = 100;
             this.Visible = true;
@@ -44,7 +56,7 @@ namespace Gw2RotationHelper.Controls
                 Parent = this,
                 Location = new Point(0, 0),
                 Size = this.Size,
-                BackgroundColor = new Color(Color.Black, 0.55f),
+                BackgroundColor = new Color(Color.Black, 0.45f),
                 ShowBorder = true,
                 Title = "",
                 CanScroll = false
@@ -53,8 +65,8 @@ namespace Gw2RotationHelper.Controls
             _emptyLabel = new Label()
             {
                 Parent = _background,
-                Location = new Point(10, 34),
-                Size = new Point(400, 30),
+                Location = new Point(10, 36),
+                Size = new Point(470, 30),
                 Text = "Sem perfil ativo. Clique no icone do modulo para abrir o editor.",
                 ShowShadow = true,
                 AutoSizeWidth = false,
@@ -65,17 +77,25 @@ namespace Gw2RotationHelper.Controls
             {
                 Parent = _background,
                 Location = new Point(8, 8),
-                Size = new Point(128, 80),
-                BackgroundColor = new Color(Color.Black, 0.25f),
+                Size = new Point(150, 84),
+                BackgroundColor = new Color(Color.Black, 0.20f),
                 ShowBorder = true,
                 CanScroll = false
+            };
+
+            _currentIcon = new Image()
+            {
+                Parent = _currentPanel,
+                Location = new Point(6, 10),
+                Size = new Point(64, 64),
+                BasicTooltipText = ""
             };
 
             _currentKeyLabel = new Label()
             {
                 Parent = _currentPanel,
-                Location = new Point(6, 4),
-                Size = new Point(116, 22),
+                Location = new Point(74, 6),
+                Size = new Point(70, 22),
                 Text = "",
                 ShowShadow = true,
                 Font = GameService.Content.DefaultFont18,
@@ -86,8 +106,8 @@ namespace Gw2RotationHelper.Controls
             _currentNameLabel = new Label()
             {
                 Parent = _currentPanel,
-                Location = new Point(6, 28),
-                Size = new Point(116, 46),
+                Location = new Point(74, 28),
+                Size = new Point(72, 52),
                 Text = "",
                 ShowShadow = true,
                 WrapText = true,
@@ -95,24 +115,43 @@ namespace Gw2RotationHelper.Controls
                 AutoSizeHeight = false
             };
 
-            int x = 144;
+            int x = 166;
             for (int i = 0; i < 3; i++)
             {
                 var panel = new Panel()
                 {
                     Parent = _background,
-                    Location = new Point(x, 16),
-                    Size = new Point(88, 64),
-                    BackgroundColor = new Color(Color.Black, 0.15f),
+                    Location = new Point(x, 14),
+                    Size = new Point(104, 72),
+                    BackgroundColor = new Color(Color.Black, 0.12f),
                     ShowBorder = true,
                     CanScroll = false
                 };
 
-                var lbl = new Label()
+                var icon = new Image()
                 {
                     Parent = panel,
-                    Location = new Point(4, 4),
-                    Size = new Point(80, 56),
+                    Location = new Point(4, 12),
+                    Size = new Point(48, 48),
+                    BasicTooltipText = ""
+                };
+
+                var keyLbl = new Label()
+                {
+                    Parent = panel,
+                    Location = new Point(56, 4),
+                    Size = new Point(44, 18),
+                    Text = "",
+                    ShowShadow = true,
+                    AutoSizeWidth = false,
+                    AutoSizeHeight = false
+                };
+
+                var nameLbl = new Label()
+                {
+                    Parent = panel,
+                    Location = new Point(56, 22),
+                    Size = new Point(46, 46),
                     Text = "",
                     ShowShadow = true,
                     WrapText = true,
@@ -120,8 +159,8 @@ namespace Gw2RotationHelper.Controls
                     AutoSizeHeight = false
                 };
 
-                _nextLabels.Add(lbl);
-                x += 94;
+                _nextSlots.Add(new NextSlot { Panel = panel, Icon = icon, KeyLabel = keyLbl, NameLabel = nameLbl });
+                x += 110;
             }
 
             _engine.StateChanged += OnEngineStateChanged;
@@ -144,35 +183,65 @@ namespace Gw2RotationHelper.Controls
             bool hasSteps = steps != null && steps.Count > 0 && _engine.StepCount > 0;
             _emptyLabel.Visible = !hasSteps;
             _currentPanel.Visible = hasSteps;
-            foreach (var lbl in _nextLabels) lbl.Parent.Visible = hasSteps;
+            foreach (var slot in _nextSlots) slot.Panel.Visible = hasSteps;
 
             if (!hasSteps)
             {
+                _currentIcon.Texture = null;
+                _currentIcon.BasicTooltipText = "";
                 _currentKeyLabel.Text = "";
                 _currentNameLabel.Text = "";
-                foreach (var lbl in _nextLabels) lbl.Text = "";
+                foreach (var slot in _nextSlots)
+                {
+                    slot.Icon.Texture = null;
+                    slot.Icon.BasicTooltipText = "";
+                    slot.KeyLabel.Text = "";
+                    slot.NameLabel.Text = "";
+                }
                 return;
             }
 
             var current = steps[0];
-            var key = _keybinds.GetLabelForSlotName(current.Slot);
-            _currentKeyLabel.Text = string.IsNullOrWhiteSpace(key) ? " " : $"[{key}]";
-            _currentNameLabel.Text = FormatStepName(current);
+            ApplyStepToCurrent(current);
 
-            for (int i = 0; i < _nextLabels.Count; i++)
+            for (int i = 0; i < _nextSlots.Count; i++)
             {
                 var stepIndex = i + 1;
-                if (stepIndex < steps.Count)
-                {
-                    var s = steps[stepIndex];
-                    var k = _keybinds.GetLabelForSlotName(s.Slot);
-                    _nextLabels[i].Text = (string.IsNullOrWhiteSpace(k) ? "" : $"[{k}] ") + FormatStepName(s);
-                }
+                if (stepIndex < steps.Count) ApplyStepToNext(_nextSlots[i], steps[stepIndex]);
                 else
                 {
-                    _nextLabels[i].Text = "";
+                    _nextSlots[i].Icon.Texture = null;
+                    _nextSlots[i].Icon.BasicTooltipText = "";
+                    _nextSlots[i].KeyLabel.Text = "";
+                    _nextSlots[i].NameLabel.Text = "";
                 }
             }
+        }
+
+        private void ApplyStepToCurrent(RotationStep step)
+        {
+            var key = _keybinds.GetLabelForSlotName(step.Slot);
+            _currentKeyLabel.Text = string.IsNullOrWhiteSpace(key) ? " " : $"[{key}]";
+            _currentNameLabel.Text = FormatStepName(step);
+            _currentIcon.Texture = _icons?.GetIcon(step.IconUrl);
+            _currentIcon.BasicTooltipText = BuildTooltip(step, key);
+        }
+
+        private void ApplyStepToNext(NextSlot slot, RotationStep step)
+        {
+            var key = _keybinds.GetLabelForSlotName(step.Slot);
+            slot.KeyLabel.Text = string.IsNullOrWhiteSpace(key) ? "" : $"[{key}]";
+            slot.NameLabel.Text = FormatStepName(step);
+            slot.Icon.Texture = _icons?.GetIcon(step.IconUrl);
+            slot.Icon.BasicTooltipText = BuildTooltip(step, key);
+        }
+
+        private static string BuildTooltip(RotationStep step, string key)
+        {
+            if (step == null) return "";
+            var name = FormatStepName(step);
+            if (!string.IsNullOrWhiteSpace(key)) return $"{name} ({key})";
+            return name;
         }
 
         private static string FormatStepName(RotationStep step)
