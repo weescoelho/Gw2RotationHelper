@@ -6,10 +6,20 @@ $BuildDir = Join-Path $ProjectDir "bin\Release\net48"
 $DistDir = Join-Path $ProjectDir "dist"
 $BlishModulesDir = Join-Path $env:USERPROFILE "OneDrive\Documentos\Guild Wars 2\addons\blishhud\modules"
 
+# A terminal opened before the SDK was installed does not have dotnet on PATH yet.
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+    $DotnetDir = Join-Path $env:ProgramFiles "dotnet"
+    if (Test-Path (Join-Path $DotnetDir "dotnet.exe")) { $env:Path += ";$DotnetDir" }
+    else { throw "dotnet SDK not found. Install it with: winget install Microsoft.DotNet.SDK.8" }
+}
+
 Push-Location $ProjectDir
 try {
-    # 1. Build Release
-    dotnet build -c Release
+    # 1. Logic tests (parser, queue, keybind reader), then the Release build
+    dotnet run --project (Join-Path $ProjectDir "tests\Gw2RotationHelper.Tests.csproj")
+    if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+
+    dotnet build (Join-Path $ProjectDir "$ProjectName.csproj") -c Release --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
 
     # 2. Prepare packaging folder

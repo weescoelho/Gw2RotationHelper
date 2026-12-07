@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Runs the parts of the module that do not need Blish HUD or the game: the rotation parser,
+    the queue engine and the GW2 key binding reader. The sources are compiled in directly.
+    Run it with "dotnet run" from this folder.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Gw2RotationHelper.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Models\*.cs" Link="Module\Models\%(Filename)%(Extension)" />
+    <Compile Include="..\Parsers\RotationDslParser.cs" Link="Module\RotationDslParser.cs" />
+    <Compile Include="..\Services\RotationEngine.cs" Link="Module\RotationEngine.cs" />
+    <Compile Include="..\Services\Gw2InputBinds.cs" Link="Module\Gw2InputBinds.cs" />
+  </ItemGroup>
+
+</Project>

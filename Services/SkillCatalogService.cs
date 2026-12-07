@@ -8,17 +8,24 @@ using Blish_HUD.Modules.Managers;
 using Gw2Sharp.WebApi.V2.Models;
 using Newtonsoft.Json;
 using Gw2RotationHelper.Models;
+using Gw2RotationHelper.Parsers;
 
 namespace Gw2RotationHelper.Services
 {
-    public class SkillCatalogService
+    /// <summary>
+    /// Names and icons of a profession's skills, fetched once from the GW2 API and cached on disk.
+    ///
+    /// Every lookup here is exact or returns null. A missing icon is harmless (the overlay shows the slot
+    /// number instead); a guessed one shows the player a skill from the wrong spec.
+    /// </summary>
+    public class SkillCatalogService : ISkillLookup
     {
+        private const int CacheVersion = 2;
         private static readonly Logger Logger = Logger.GetLogger<SkillCatalogService>();
+
         private readonly Gw2ApiManager _gw2ApiManager;
         private readonly DirectoriesManager _directoriesManager;
-
-        private readonly Dictionary<string, ProfessionSkillCache> _cacheByProfession =
-            new Dictionary<string, ProfessionSkillCache>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, ProfessionCatalog> _catalogs = new Dictionary<string, ProfessionCatalog>(StringComparer.OrdinalIgnoreCase);
         private readonly object _sync = new object();
 
         public SkillCatalogService(Gw2ApiManager gw2ApiManager, DirectoriesManager directoriesManager)
@@ -27,197 +34,178 @@ namespace Gw2RotationHelper.Services
             _directoriesManager = directoriesManager;
         }
 
+        public bool IsLoaded(string profession) => GetCatalog(profession) != null;
+
         public async Task EnsureProfessionLoadedAsync(string profession)
         {
             if (string.IsNullOrWhiteSpace(profession)) return;
-            profession = NormalizeProfession(profession);
+            profession = profession.Trim();
+            if (IsLoaded(profession)) return;
 
-            lock (_sync)
+            var catalog = LoadFromDisk(profession);
+            if (catalog == null)
             {
-                if (_cacheByProfession.ContainsKey(profession)) return;
-            }
-
-            var loaded = LoadCacheFromDisk(profession);
-            if (loaded != null)
-            {
-                lock (_sync) { _cacheByProfession[profession] = loaded; }
-                return;
-            }
-
-            try
-            {
-                var fetched = await FetchProfessionCacheAsync(profession).ConfigureAwait(false);
-                if (fetched != null)
+                try
                 {
-                    lock (_sync) { _cacheByProfession[profession] = fetched; }
-                    SaveCacheToDisk(profession, fetched);
+                    catalog = await FetchAsync(profession).ConfigureAwait(false);
+                    if (catalog != null) SaveToDisk(profession, catalog);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn(ex, $"Failed to fetch skills for '{profession}'. Steps will show slot numbers instead of icons.");
                 }
             }
-            catch (Exception ex)
-            {
-                Logger.Warn(ex, $"Failed to fetch skill catalog for profession '{profession}'. Using empty cache.");
-                lock (_sync)
-                {
-                    if (!_cacheByProfession.ContainsKey(profession))
-                        _cacheByProfession[profession] = new ProfessionSkillCache { Profession = profession };
-                }
-            }
+
+            // Nothing is remembered on failure, so the next activation tries again.
+            if (catalog != null && catalog.SkillsById.Count > 0)
+                lock (_sync) { _catalogs[profession] = catalog; }
         }
 
-        public CachedSkill ResolveByName(string profession, string name)
+        public CachedSkill FindByName(string profession, string name)
         {
-            if (string.IsNullOrWhiteSpace(name)) return null;
-            var cache = GetCache(profession);
-            if (cache == null) return null;
+            var catalog = GetCatalog(profession);
+            var key = RotationDslParser.NormalizeKey(name);
+            if (catalog == null || key.Length == 0) return null;
 
-            var key = NormalizeName(name);
-            if (cache.SkillsByName.TryGetValue(key, out var skill)) return skill;
+            if (catalog.ByName.TryGetValue(key, out var skill)) return skill;
 
-            return cache.SkillsByName
-                .Where(kvp => kvp.Key.IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0
-                           || key.IndexOf(kvp.Key, StringComparison.OrdinalIgnoreCase) >= 0)
-                .Select(kvp => kvp.Value)
-                .FirstOrDefault();
+            // "Obliterate" for "Offensive Protocol: Obliterate", but only when exactly one skill ends that way.
+            return catalog.BySuffix.TryGetValue(key, out var matches) && matches.Count == 1 ? matches[0] : null;
         }
 
-        public CachedSkill ResolveWeaponSlot(string profession, string weaponType, int slotNumber)
+        public CachedSkill FindWeaponSlot(string profession, string weapon, int slotNumber)
         {
-            var cache = GetCache(profession);
-            if (cache == null) return null;
-            var weapon = NormalizeWeaponOrKit(weaponType);
-            var slotName = $"Weapon_{slotNumber}";
+            var catalog = GetCatalog(profession);
+            if (catalog == null || string.IsNullOrWhiteSpace(weapon)) return null;
 
-            if (cache.WeaponSlotIndex.TryGetValue(MakeWeaponSlotKey(weapon, slotName), out var id)
-                && cache.SkillsById.TryGetValue(id, out var skill))
-            {
+            var weaponKey = RotationDslParser.NormalizeKey(weapon);
+            if (catalog.WeaponSlots.TryGetValue(weaponKey + "|" + slotNumber, out var id) && catalog.SkillsById.TryGetValue(id, out var skill))
                 return skill;
-            }
-
-            return cache.SkillsById.Values.FirstOrDefault(s =>
-                string.Equals(NormalizeWeaponOrKit(s.WeaponType), weapon, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(s.Slot, slotName, StringComparison.OrdinalIgnoreCase));
+            return null;
         }
 
-        public CachedSkill ResolveKitSlot(string profession, string kitName, int slotNumber)
+        public CachedSkill FindContextSlot(string profession, string context, int slotNumber)
         {
-            var cache = GetCache(profession);
-            if (cache == null) return null;
-            var kit = NormalizeWeaponOrKit(kitName);
-            var slotName = $"Weapon_{slotNumber}";
-
-            if (cache.KitSlotIndex.TryGetValue(MakeWeaponSlotKey(kit, slotName), out var id)
-                && cache.SkillsById.TryGetValue(id, out var skill))
-            {
-                return skill;
-            }
-
-            return cache.SkillsById.Values.FirstOrDefault(s =>
-                string.Equals(s.Slot, slotName, StringComparison.OrdinalIgnoreCase)
-                && (string.Equals(NormalizeWeaponOrKit(s.BundleName), kit, StringComparison.OrdinalIgnoreCase)
-                    || (!string.IsNullOrWhiteSpace(s.Name) && s.Name.IndexOf(kit, StringComparison.OrdinalIgnoreCase) >= 0)
-                    || (!string.IsNullOrWhiteSpace(s.BundleName) && kit.IndexOf(NormalizeWeaponOrKit(s.BundleName), StringComparison.OrdinalIgnoreCase) >= 0)));
+            var catalog = GetCatalog(profession);
+            var contextKey = ResolveContextKey(catalog, context);
+            if (contextKey == null) return null;
+            return catalog.ContextSlots.TryGetValue(contextKey + "|" + slotNumber, out var skill) ? skill : null;
         }
 
-        public string GetStatus(string profession)
+        public CachedSkill FindContextEntry(string profession, string context)
         {
-            var cache = GetCache(profession);
-            if (cache == null) return "Skill catalog: not loaded";
-            return $"Skill catalog: {cache.SkillsById.Count} skills cached for {cache.Profession}";
+            var catalog = GetCatalog(profession);
+            var contextKey = ResolveContextKey(catalog, context);
+            if (contextKey == null) return null;
+            return catalog.ContextEntries.TryGetValue(contextKey, out var skill) ? skill : null;
         }
 
-        private ProfessionSkillCache GetCache(string profession)
+        /// <summary>
+        /// Maps what the user typed to a kit/shroud we know: the exact name, the name plus "Kit"
+        /// ("Grenade" -> "Grenade Kit"), or a partial name that fits exactly one ("Shroud" when the
+        /// profession has a single shroud). Anything ambiguous is null.
+        /// </summary>
+        private static string ResolveContextKey(ProfessionCatalog catalog, string context)
+        {
+            var key = RotationDslParser.NormalizeKey(context);
+            if (catalog == null || key.Length == 0) return null;
+            if (catalog.ContextEntries.ContainsKey(key)) return key;
+            if (catalog.ContextEntries.ContainsKey(key + "kit")) return key + "kit";
+
+            var partial = catalog.ContextEntries.Keys.Where(k => k.Contains(key)).ToList();
+            return partial.Count == 1 ? partial[0] : null;
+        }
+
+        private ProfessionCatalog GetCatalog(string profession)
         {
             if (string.IsNullOrWhiteSpace(profession)) return null;
             lock (_sync)
             {
-                _cacheByProfession.TryGetValue(NormalizeProfession(profession), out var cache);
-                return cache;
+                _catalogs.TryGetValue(profession.Trim(), out var catalog);
+                return catalog;
             }
         }
 
-        private async Task<ProfessionSkillCache> FetchProfessionCacheAsync(string profession)
+        private async Task<ProfessionCatalog> FetchAsync(string profession)
         {
-            var cache = new ProfessionSkillCache { Profession = profession };
             var client = _gw2ApiManager?.Gw2ApiClient;
-            if (client == null) return cache;
+            if (client == null) return null;
 
-            Profession prof = null;
-            try { prof = await client.V2.Professions.GetAsync(profession).ConfigureAwait(false); }
-            catch (Exception ex) { Logger.Warn(ex, $"Could not fetch profession '{profession}'. Falling back to name-only resolution."); }
+            var prof = await client.V2.Professions.GetAsync(profession).ConfigureAwait(false);
+            var data = new CatalogData { Version = CacheVersion, Profession = profession };
+            var rootIds = new HashSet<int>();
 
-            var skillIds = new HashSet<int>();
             if (prof?.Weapons != null)
             {
-                foreach (var weaponKvp in prof.Weapons)
+                foreach (var weapon in prof.Weapons)
                 {
-                    var weaponName = weaponKvp.Key;
-                    var weapon = weaponKvp.Value;
-                    if (weapon?.Skills == null) continue;
-                    foreach (var ws in weapon.Skills)
+                    if (weapon.Value?.Skills == null) continue;
+                    foreach (var ws in weapon.Value.Skills)
                     {
-                        if (ws?.Id == null) continue;
-                        skillIds.Add(ws.Id);
-                        var key = MakeWeaponSlotKey(NormalizeWeaponOrKit(weaponName), ws.Slot?.ToString() ?? string.Empty);
-                        cache.WeaponSlotIndex[key] = ws.Id;
+                        rootIds.Add(ws.Id);
+                        int number = SlotNumber(ws.Slot.ToString());
+                        if (number > 0) data.WeaponSlots[RotationDslParser.NormalizeKey(weapon.Key) + "|" + number] = ws.Id;
                     }
                 }
             }
-
             if (prof?.Skills != null)
+                foreach (var ps in prof.Skills) rootIds.Add(ps.Id);
+
+            var roots = await FetchSkillsAsync(client, rootIds).ConfigureAwait(false);
+            foreach (var skill in roots) data.Skills.Add(ToCached(skill, profession));
+
+            // Second wave: what a skill turns the bar into (kits, shrouds, transforms) and what it flips to.
+            var childIds = new HashSet<int>();
+            var parentOf = new Dictionary<int, KeyValuePair<Skill, int>>();
+            foreach (var parent in roots)
             {
-                foreach (var ps in prof.Skills)
+                var children = (parent.BundleSkills ?? Enumerable.Empty<int>()).Concat(parent.TransformSkills ?? Enumerable.Empty<int>()).ToList();
+                for (int i = 0; i < children.Count; i++)
                 {
-                    if (ps?.Id != null) skillIds.Add(ps.Id);
+                    if (children[i] == 0) continue;
+                    childIds.Add(children[i]);
+                    if (!parentOf.ContainsKey(children[i])) parentOf[children[i]] = new KeyValuePair<Skill, int>(parent, i + 1);
                 }
+                if (parent.FlipSkill.HasValue) childIds.Add(parent.FlipSkill.Value);
+                if (parent.ToolbeltSkill.HasValue) childIds.Add(parent.ToolbeltSkill.Value);
+            }
+            childIds.ExceptWith(rootIds);
+
+            foreach (var skill in await FetchSkillsAsync(client, childIds).ConfigureAwait(false))
+            {
+                var cached = ToCached(skill, profession);
+                if (parentOf.TryGetValue(skill.Id, out var parent))
+                {
+                    cached.BundleName = parent.Key.Name ?? string.Empty;
+                    cached.BundleParentId = parent.Key.Id;
+                    // Shroud skills are not always tagged Weapon_N; their order in the list is the bar order.
+                    int number = SlotNumber(cached.Slot);
+                    cached.BundleSlot = number > 0 ? number : parent.Value;
+                }
+                data.Skills.Add(cached);
             }
 
-            var idList = skillIds.ToList();
-            const int chunkSize = 100;
-            for (int i = 0; i < idList.Count; i += chunkSize)
-            {
-                var chunk = idList.Skip(i).Take(chunkSize).ToList();
-                try
-                {
-                    var skills = await client.V2.Skills.ManyAsync(chunk).ConfigureAwait(false);
-                    foreach (var s in skills)
-                    {
-                        AddSkill(cache, s, profession);
-                        if (s.BundleSkills != null)
-                        {
-                            foreach (var bundleId in s.BundleSkills)
-                            {
-                                if (bundleId != 0 && !cache.SkillsById.ContainsKey(bundleId))
-                                {
-                                    try
-                                    {
-                                        var bs = await client.V2.Skills.GetAsync(bundleId).ConfigureAwait(false);
-                                        AddSkill(cache, bs, profession, bundleName: s.Name);
-                                    }
-                                    catch (Exception ex) { Logger.Debug(ex, $"Failed to fetch bundle skill {bundleId}."); }
-                                }
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex) { Logger.Warn(ex, $"Failed to fetch skill chunk for profession '{profession}'."); }
-              }
-
-            foreach (var skill in cache.SkillsById.Values)
-            {
-                if (!string.IsNullOrWhiteSpace(skill.BundleName) && !string.IsNullOrWhiteSpace(skill.Slot))
-                {
-                    var key = MakeWeaponSlotKey(NormalizeWeaponOrKit(skill.BundleName), skill.Slot);
-                    if (!cache.KitSlotIndex.ContainsKey(key)) cache.KitSlotIndex[key] = skill.Id;
-                }
-            }
-
-            return cache;
+            Logger.Info($"Fetched {data.Skills.Count} skills for {profession}.");
+            return ProfessionCatalog.Build(data);
         }
 
-        private static void AddSkill(ProfessionSkillCache cache, Skill skill, string profession, string bundleName = null)
+        private static async Task<List<Skill>> FetchSkillsAsync(Gw2Sharp.WebApi.IGw2WebApiClient client, IEnumerable<int> ids)
         {
-            if (skill == null) return;
-            var cached = new CachedSkill
+            var result = new List<Skill>();
+            var list = ids.Distinct().ToList();
+            const int chunkSize = 150;
+            for (int i = 0; i < list.Count; i += chunkSize)
+            {
+                var chunk = list.Skip(i).Take(chunkSize).ToList();
+                try { result.AddRange(await client.V2.Skills.ManyAsync(chunk).ConfigureAwait(false)); }
+                catch (Exception ex) { Logger.Warn(ex, "Failed to fetch a batch of skills."); }
+            }
+            return result;
+        }
+
+        private static CachedSkill ToCached(Skill skill, string profession)
+        {
+            return new CachedSkill
             {
                 Id = skill.Id,
                 Name = skill.Name ?? string.Empty,
@@ -225,117 +213,112 @@ namespace Gw2RotationHelper.Services
                 Type = skill.Type?.ToString() ?? string.Empty,
                 WeaponType = skill.WeaponType?.ToString() ?? string.Empty,
                 Profession = profession,
-                IconUrl = skill.Icon?.Url?.ToString() ?? string.Empty,
-                BundleName = bundleName ?? string.Empty,
-                PrevChain = skill.PrevChain,
-                NextChain = skill.NextChain,
-                Categories = skill.Categories?.ToArray() ?? Array.Empty<string>()
+                IconUrl = skill.Icon?.Url?.ToString() ?? string.Empty
             };
+        }
 
-            cache.SkillsById[cached.Id] = cached;
-            var nameKey = NormalizeName(cached.Name);
-            if (!string.IsNullOrWhiteSpace(nameKey) && !cache.SkillsByName.ContainsKey(nameKey))
-            {
-                cache.SkillsByName[nameKey] = cached;
-            }
+        /// <summary>"Weapon_3" -> 3. Zero for anything that is not a weapon bar slot.</summary>
+        private static int SlotNumber(string apiSlot)
+        {
+            if (string.IsNullOrEmpty(apiSlot)) return 0;
+            var s = apiSlot.Replace("_", string.Empty);
+            if (s.StartsWith("Weapon", StringComparison.OrdinalIgnoreCase) && s.Length == 7 && char.IsDigit(s[6])) return s[6] - '0';
+            return 0;
         }
 
         private string GetCachePath(string profession)
         {
             string dir = null;
-            try { dir = _directoriesManager?.GetFullDirectoryPath("cache"); } catch { /* ignore */ }
+            try { dir = _directoriesManager?.GetFullDirectoryPath("cache"); } catch { /* directory not registered: use the fallback */ }
             if (string.IsNullOrWhiteSpace(dir))
             {
                 dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                     "Blish HUD", "modules", "gw2-rotation-helper", "cache");
             }
             Directory.CreateDirectory(dir);
-            return Path.Combine(dir, $"skills-{NormalizeProfession(profession).ToLowerInvariant()}.json");
+            return Path.Combine(dir, $"skills-v{CacheVersion}-{profession.ToLowerInvariant()}.json");
         }
 
-        private ProfessionSkillCache LoadCacheFromDisk(string profession)
+        private ProfessionCatalog LoadFromDisk(string profession)
         {
             try
             {
                 var path = GetCachePath(profession);
                 if (!System.IO.File.Exists(path)) return null;
-                var json = System.IO.File.ReadAllText(path);
-                var dto = JsonConvert.DeserializeObject<ProfessionSkillCacheDto>(json);
-                if (dto == null) return null;
-                return dto.ToCache();
+                var data = JsonConvert.DeserializeObject<CatalogData>(System.IO.File.ReadAllText(path));
+                if (data == null || data.Version != CacheVersion || data.Skills == null || data.Skills.Count == 0) return null;
+                return ProfessionCatalog.Build(data);
             }
             catch (Exception ex) { Logger.Warn(ex, $"Failed to load skill cache for '{profession}'."); return null; }
         }
 
-        private void SaveCacheToDisk(string profession, ProfessionSkillCache cache)
+        private void SaveToDisk(string profession, ProfessionCatalog catalog)
         {
             try
             {
-                var path = GetCachePath(profession);
-                var dto = ProfessionSkillCacheDto.FromCache(cache);
-                var json = JsonConvert.SerializeObject(dto, Formatting.None);
-                System.IO.File.WriteAllText(path, json);
+                if (catalog.SkillsById.Count == 0) return;
+                System.IO.File.WriteAllText(GetCachePath(profession), JsonConvert.SerializeObject(catalog.Data, Formatting.None));
             }
             catch (Exception ex) { Logger.Warn(ex, $"Failed to save skill cache for '{profession}'."); }
         }
 
-        public static string NormalizeName(string name)
+        /// <summary>What is written to disk.</summary>
+        private class CatalogData
         {
-            if (string.IsNullOrWhiteSpace(name)) return string.Empty;
-            var n = name.Trim();
-            int paren = n.IndexOf('(');
-            if (paren >= 0) n = n.Substring(0, paren).Trim();
-            return n.ToLowerInvariant();
-        }
-
-        public static string NormalizeProfession(string profession) => string.IsNullOrWhiteSpace(profession) ? string.Empty : profession.Trim();
-        public static string NormalizeWeaponOrKit(string value) => string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim();
-        private static string MakeWeaponSlotKey(string weaponOrKit, string slot) => NormalizeWeaponOrKit(weaponOrKit).ToLowerInvariant() + "|" + (slot ?? string.Empty).ToLowerInvariant();
-
-        private class ProfessionSkillCache
-        {
-            public string Profession { get; set; } = string.Empty;
-            public Dictionary<int, CachedSkill> SkillsById { get; set; } = new Dictionary<int, CachedSkill>();
-            public Dictionary<string, CachedSkill> SkillsByName { get; set; } = new Dictionary<string, CachedSkill>(StringComparer.OrdinalIgnoreCase);
-            public Dictionary<string, int> WeaponSlotIndex { get; set; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            public Dictionary<string, int> KitSlotIndex { get; set; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        }
-
-        private class ProfessionSkillCacheDto
-        {
+            public int Version { get; set; }
             public string Profession { get; set; } = string.Empty;
             public List<CachedSkill> Skills { get; set; } = new List<CachedSkill>();
-            public Dictionary<string, int> WeaponSlotIndex { get; set; } = new Dictionary<string, int>();
-            public Dictionary<string, int> KitSlotIndex { get; set; } = new Dictionary<string, int>();
+            /// <summary>"spear|3" -> skill id.</summary>
+            public Dictionary<string, int> WeaponSlots { get; set; } = new Dictionary<string, int>();
+        }
 
-            public static ProfessionSkillCacheDto FromCache(ProfessionSkillCache cache)
-            {
-                return new ProfessionSkillCacheDto
-                {
-                    Profession = cache.Profession,
-                    Skills = cache.SkillsById.Values.ToList(),
-                    WeaponSlotIndex = new Dictionary<string, int>(cache.WeaponSlotIndex),
-                    KitSlotIndex = new Dictionary<string, int>(cache.KitSlotIndex)
-                };
-            }
+        /// <summary>The same data, indexed for lookups.</summary>
+        private class ProfessionCatalog
+        {
+            public CatalogData Data;
+            public readonly Dictionary<int, CachedSkill> SkillsById = new Dictionary<int, CachedSkill>();
+            public readonly Dictionary<string, CachedSkill> ByName = new Dictionary<string, CachedSkill>();
+            public readonly Dictionary<string, List<CachedSkill>> BySuffix = new Dictionary<string, List<CachedSkill>>();
+            public readonly Dictionary<string, int> WeaponSlots = new Dictionary<string, int>();
+            public readonly Dictionary<string, CachedSkill> ContextEntries = new Dictionary<string, CachedSkill>();
+            public readonly Dictionary<string, CachedSkill> ContextSlots = new Dictionary<string, CachedSkill>();
 
-            public ProfessionSkillCache ToCache()
+            public static ProfessionCatalog Build(CatalogData data)
             {
-                var cache = new ProfessionSkillCache { Profession = Profession ?? string.Empty };
-                if (WeaponSlotIndex != null) cache.WeaponSlotIndex = new Dictionary<string, int>(WeaponSlotIndex, StringComparer.OrdinalIgnoreCase);
-                if (KitSlotIndex != null) cache.KitSlotIndex = new Dictionary<string, int>(KitSlotIndex, StringComparer.OrdinalIgnoreCase);
-                if (Skills != null)
+                var catalog = new ProfessionCatalog { Data = data };
+                foreach (var skill in data.Skills.Where(s => s != null))
                 {
-                    foreach (var s in Skills)
+                    catalog.SkillsById[skill.Id] = skill;
+
+                    var nameKey = RotationDslParser.NormalizeKey(skill.Name);
+                    if (nameKey.Length == 0) continue;
+                    if (!catalog.ByName.ContainsKey(nameKey)) catalog.ByName[nameKey] = skill;
+
+                    int colon = skill.Name.LastIndexOf(':');
+                    if (colon >= 0)
                     {
-                        if (s == null) continue;
-                        cache.SkillsById[s.Id] = s;
-                        var key = NormalizeName(s.Name);
-                        if (!string.IsNullOrWhiteSpace(key) && !cache.SkillsByName.ContainsKey(key))
-                            cache.SkillsByName[key] = s;
+                        var suffix = RotationDslParser.NormalizeKey(skill.Name.Substring(colon + 1));
+                        if (suffix.Length > 0)
+                        {
+                            if (!catalog.BySuffix.TryGetValue(suffix, out var list)) catalog.BySuffix[suffix] = list = new List<CachedSkill>();
+                            if (!list.Any(s => s.Name == skill.Name)) list.Add(skill);
+                        }
                     }
                 }
-                return cache;
+
+                if (data.WeaponSlots != null)
+                    foreach (var kvp in data.WeaponSlots) catalog.WeaponSlots[kvp.Key] = kvp.Value;
+
+                foreach (var child in data.Skills.Where(s => s != null && s.BundleParentId != 0))
+                {
+                    if (!catalog.SkillsById.TryGetValue(child.BundleParentId, out var parent)) continue;
+                    var contextKey = RotationDslParser.NormalizeKey(parent.Name);
+                    if (contextKey.Length == 0) continue;
+                    catalog.ContextEntries[contextKey] = parent;
+                    var slotKey = contextKey + "|" + child.BundleSlot;
+                    if (!catalog.ContextSlots.ContainsKey(slotKey)) catalog.ContextSlots[slotKey] = child;
+                }
+                return catalog;
             }
         }
     }
