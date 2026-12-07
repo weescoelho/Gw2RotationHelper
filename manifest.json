@@ -1,6 +1,6 @@
 {
   "name": "GW2 Rotation Helper",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "namespace": "Gw2RotationHelper",
   "package": "Gw2RotationHelper.dll",
   "manifest_version": 1,

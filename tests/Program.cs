@@ -23,6 +23,7 @@ namespace Gw2RotationHelper.Tests
             OpenerLinesPlayOnce();
             StepsWithoutAKeyNeverBlock();
             SlotOverrideWins();
+            BarChangesAreCalledOut();
 
             Console.WriteLine();
             Console.WriteLine($"{_passed} passed, {_failed} failed");
@@ -84,14 +85,14 @@ namespace Gw2RotationHelper.Tests
             var result = new RotationDslParser(null).Parse(profile);
 
             Check("ritualist: slots", Slots(result),
-                "F1 3 2 4 5 1 F2/F3/F4 F1 | 2 3 4 5 Swap | 2 2 4 4 5 5");
+                "F1 3 2 4 5 1 F2/F3/F4 F1 | Swap 2 3 4 5 Swap | 2 2 4 4 5 5");
             Check("ritualist: every step has a key", result.Steps.All(s => s.HasSlot), true);
             Check("ritualist: no warnings", result.Warnings.Count, 0);
             Check("ritualist: shroud entry name", result.Steps[0].Name, "Shroud");
             Check("ritualist: slot step name", result.Steps[1].Name, "Shroud 3");
             Check("ritualist: exit name", result.Steps[7].Name, "Exit Shroud");
             Check("ritualist: line label carried", result.Steps[9].LineLabel, "Staff");
-            Check("ritualist: staff step name", result.Steps[8].Name, "Staff 2");
+            Check("ritualist: staff step name", result.Steps[9].Name, "Staff 2");
         }
 
         private static void AmalgamRotationUsesCatalogForIconsOnly()
@@ -123,20 +124,70 @@ namespace Gw2RotationHelper.Tests
 
             var result = new RotationDslParser(catalog).Parse(profile);
 
-            Check("amalgam: slots", Slots(result), "Elite F5 | U | ? | 3 2 5 | U 2 3 5 4 | ?");
-            Check("amalgam: spear 2 resolved to its skill", result.Steps[5].Name, "Conduit Surge");
-            Check("amalgam: spear 3 unresolved keeps typed name", result.Steps[4].Name, "Spear 3");
-            Check("amalgam: spear 3 still has its key", result.Steps[4].Slots[0], LogicalSlot.Weapon3);
-            Check("amalgam: kit equip step injected", result.Steps[7].Name, "Flamethrower");
-            Check("amalgam: kit skill resolved", result.Steps[8].Name, "Flame Blast");
+            Check("amalgam: slots", Slots(result), "Elite F5 | U | ? | Swap 3 2 5 | U 2 3 5 4 | ?");
+            Check("amalgam: spear 2 resolved to its skill", result.Steps[6].Name, "Conduit Surge");
+            Check("amalgam: spear 3 unresolved keeps typed name", result.Steps[5].Name, "Spear 3");
+            Check("amalgam: spear 3 still has its key", result.Steps[5].Slots[0], LogicalSlot.Weapon3);
+            Check("amalgam: kit equip step injected", result.Steps[8].Name, "Flamethrower");
+            Check("amalgam: kit skill resolved", result.Steps[9].Name, "Flame Blast");
             Check("amalgam: unknown skill is not guessed", result.Steps[3].Name, "Obliterate");
             Check("amalgam: unknown skill has no icon", result.Steps[3].HasIcon, false);
-            Check("amalgam: alternatives joined", result.Steps[12].Name, "Demolish / Shred");
+            Check("amalgam: alternatives joined", result.Steps[13].Name, "Demolish / Shred");
             Check("amalgam: two steps need a slot", result.Warnings.Count, 2);
 
             // Same kit on the next line: already equipped, so no second equip step.
             profile.Lines.Add(new RotationLine { Sequence = "Flamethrower 1" });
             Check("amalgam: kit not re-equipped", new RotationDslParser(catalog).Parse(profile).Steps.Count(s => s.Name == "Flamethrower"), 1);
+        }
+
+        private static string Swaps(IEnumerable<RotationStep> steps) =>
+            string.Join(", ", steps.Where(s => s.IsSwap).Select(s => $"{s.Name}>{s.SwapTo}{(s.LoopOnly ? " (loop)" : "")}"));
+
+        private static ParseResult ParseLines(ISkillLookup catalog, params string[] sequences) =>
+            new RotationDslParser(catalog).Parse(new RotationProfile
+            {
+                Lines = sequences.Select(s => new RotationLine { Sequence = s }).ToList()
+            });
+
+        private static void BarChangesAreCalledOut()
+        {
+            // Weapon to weapon, including the way back when the rotation wraps.
+            var weapons = ParseLines(null, "Staff 2 > 3", "Sword 2 > 4");
+            Check("swap: inserted between weapons and on wrap", Swaps(weapons.Steps), "Weapon Swap>Staff (loop), Weapon Swap>Sword");
+
+            // Written by hand: not duplicated, and told where it leads.
+            Check("swap: written swaps are named", Swaps(ParseLines(null, "Staff 2 > Swap", "Sword 2 > Swap").Steps),
+                "Weapon Swap>Sword, Weapon Swap>Staff");
+
+            // Main hand and off hand live in the same set.
+            Check("swap: off hand is not a swap", Swaps(ParseLines(null, "Sword 2 > 3", "Focus 4 > 5").Steps), "");
+            Check("swap: off hand named as the main hand is not a swap", Swaps(ParseLines(null, "Sword 4", "Focus 5 > Sword 2").Steps), "");
+
+            // Kit back to weapon: only after the wrap in this order, always in the other.
+            var catalog = new FakeCatalog();
+            var kit = catalog.Add("Flamethrower", "Utility");
+            catalog.Kit(kit, 2, catalog.Add("Flame Blast", "Weapon_2"));
+            Check("swap: kit then weapon on wrap", Swaps(ParseLines(catalog, "Spear 3", "Flamethrower 2").Steps),
+                "Stow Flamethrower>Spear (loop), Flamethrower>Flamethrower");
+            Check("swap: leaving a kit mid rotation", Swaps(ParseLines(catalog, "Flamethrower 2", "Spear 3").Steps),
+                "Flamethrower>Flamethrower, Stow Flamethrower>Spear");
+
+            // Icons: the game's stow arrow for a kit; the swap arrow for a weapon swap.
+            var stow = ParseLines(catalog, "Flamethrower 2", "Spear 3").Steps.First(s => s.Name == "Stow Flamethrower");
+            Check("swap: stow uses the game icon", stow.IconUrl.EndsWith("/60975.png"), true);
+            var toStaff = ParseLines(catalog, "Sword 2", "Staff 2").Steps.First(s => s.IsSwap && s.SwapTo == "Staff");
+            Check("swap: weapon swap has the swap arrow", toStaff.IconUrl, RotationDslParser.SwapIcon);
+
+            var engine = new RotationEngine();
+            engine.LoadSteps(ParseLines(null, "Staff 2", "Sword 2").Steps);
+            Check("swap: loop-only step is not shown at the start", Now(engine), "Staff 2");
+            Check("swap: progress ignores the hidden step", engine.Progress, "1/3");
+            engine.HandleSlot(LogicalSlot.Weapon2);
+            engine.HandleSlot(LogicalSlot.WeaponSwap);
+            engine.HandleSlot(LogicalSlot.Weapon2);
+            Check("swap: asked for after wrapping", Now(engine), "Weapon Swap");
+            engine.Reset();
+            Check("swap: reset goes back to the real start", Now(engine), "Staff 2");
         }
 
         private static void SlotOverrideWins()

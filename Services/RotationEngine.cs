@@ -29,6 +29,19 @@ namespace Gw2RotationHelper.Services
         public int CurrentIndex { get { lock (_sync) return _currentIndex; } }
         public int StepCount { get { lock (_sync) return _steps.Count; } }
 
+        /// <summary>"position/total" counting only the steps played in the current pass.</summary>
+        public string Progress
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    Func<RotationStep, bool> played = s => _firstPass ? !s.LoopOnly : !_hasLoopSteps || !s.Once;
+                    return $"{_steps.Take(_currentIndex).Count(played) + 1}/{_steps.Count(played)}";
+                }
+            }
+        }
+
         public void LoadSteps(IList<RotationStep> steps)
         {
             lock (_sync)
@@ -146,7 +159,8 @@ namespace Gw2RotationHelper.Services
             {
                 index++;
                 if (index >= _steps.Count) { index = 0; firstPass = false; }
-                if (firstPass || !_hasLoopSteps || !_steps[index].Once) break;
+                var step = _steps[index];
+                if (firstPass ? !step.LoopOnly : !_hasLoopSteps || !step.Once) break;
             }
             return new Cursor(index, firstPass);
         }
@@ -160,12 +174,14 @@ namespace Gw2RotationHelper.Services
 
         private void Rewind()
         {
-            _currentIndex = 0;
+            _currentIndex = StartIndex();
             _firstPass = true;
             _outOfCombatTime = TimeSpan.Zero;
         }
 
-        private bool IsAtStart() => _currentIndex == 0 && _firstPass;
+        private int StartIndex() => Math.Max(0, _steps.FindIndex(s => !s.LoopOnly));
+
+        private bool IsAtStart() => _firstPass && _currentIndex == StartIndex();
 
         private void RaiseStateChanged()
         {

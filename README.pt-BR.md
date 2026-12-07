@@ -10,7 +10,8 @@ Você escreve a sequência de skills de cada linha da sua rotação (como aparec
 
 ## O que ele faz
 
-- **Fila na tela:** mostra o passo atual em destaque, com ícone e tecla, e os três próximos. Pode ser arrastado e travado.
+- **Fila na tela:** mostra o passo atual em destaque, com ícone e tecla, e os próximos. Pode ser arrastado e travado.
+- **Aviso de troca:** quando as próximas skills estão em outra arma, kit ou shroud, um passo laranja manda trocar, e o topo avisa um passo antes.
 - **Rotação por linhas:** cada linha tem um rótulo e uma sequência, por exemplo `Spear 3 > 2 > 5`. As linhas são tocadas de cima para baixo e recomeçam ao fim.
 - **Openers:** desmarque *Loop* numa linha para ela tocar só no início.
 - **Teclas dos seus binds:** o módulo lê o arquivo de keybinds que o próprio GW2 exporta. Funciona em qualquer idioma do cliente, inclusive botões do mouse e combinações como `Ctrl+R`.
@@ -56,6 +57,7 @@ O arquivo é salvo em `Documentos\Guild Wars 2\InputBinds\`. O módulo o lê aut
 - **Clique no ícone do módulo** (canto da tela) para abrir o editor.
 - **Clique com o botão direito** no mesmo ícone para o menu: mostrar/esconder o overlay, travar, reiniciar a rotação.
 - **Tamanho do overlay:** nas configurações do Blish HUD, *Overlay size (%)* vai de 50 a 150. Abaixo de 70% o overlay fica compacto: ícone com a tecla embaixo, sem o nome da skill (passe o mouse para ver).
+- **Opacidade e tamanho da fila:** *Opacity (%)* controla o fundo da caixa, de 0 a 100 (ícones e teclas continuam sólidos); *Next skills* mostra de 1 a 8 próximas skills.
 - Nas configurações do Blish HUD você pode definir uma tecla para reiniciar a rotação e outra para pular um passo, caso perca o sincronismo.
 
 ## Privacidade e termos

@@ -39,6 +39,8 @@ namespace Gw2RotationHelper
         private SettingEntry<bool> _overlayLocked;
         private SettingEntry<Point> _overlayLocation;
         private SettingEntry<int> _overlayScale;
+        private SettingEntry<int> _overlayOpacity;
+        private SettingEntry<int> _overlayNextSkills;
         private SettingEntry<int> _resetSeconds;
         private SettingEntry<KeyBinding> _resetKey;
         private SettingEntry<KeyBinding> _skipKey;
@@ -71,6 +73,10 @@ namespace Gw2RotationHelper
             _overlayLocation = overlay.DefineSetting("Location", new Point(300, 300), () => "Overlay Location", () => "Overlay screen position.");
             _overlayScale = overlay.DefineSetting("Scale", 100, () => "Overlay size (%)", () => "Makes the overlay smaller or larger. 50% is the smallest, 150% the largest.");
             _overlayScale.SetRange(50, 150);
+            _overlayOpacity = overlay.DefineSetting("Opacity", 100, () => "Opacity (%)", () => "How visible the box behind the skills is. 0 removes it; icons and keys stay solid.");
+            _overlayOpacity.SetRange(0, 100);
+            _overlayNextSkills = overlay.DefineSetting("NextSkills", 3, () => "Next skills", () => "How many upcoming skills are shown after the current one (1 to 8).");
+            _overlayNextSkills.SetRange(1, 8);
 
             var queue = settings.AddSubCollection("Queue", true, () => "Queue");
             _resetSeconds = queue.DefineSetting("ResetSeconds", 5, () => "Reset (s)", () => "Seconds out of combat before the rotation returns to its first step.");
@@ -87,7 +93,7 @@ namespace Gw2RotationHelper
 
             _skillCatalog = new SkillCatalogService(Gw2ApiManager, DirectoriesManager);
             _keybindService = new KeybindService();
-            _iconService = new IconService();
+            _iconService = new IconService(ContentsManager);
             _parser = new RotationDslParser(_skillCatalog);
             _engine = new RotationEngine { ResetDelay = TimeSpan.FromSeconds(_resetSeconds.Value) };
         }
@@ -127,6 +133,8 @@ namespace Gw2RotationHelper
         {
             _overlay = CreateOverlay();
             _overlayScale.SettingChanged += (s, args) => RecreateOverlay();
+            _overlayNextSkills.SettingChanged += (s, args) => RecreateOverlay();
+            _overlayOpacity.SettingChanged += (s, args) => { if (_overlay != null) _overlay.BackgroundOpacity = args.NewValue / 100f; };
 
             _editor = new RotationEditorWindow(
                 _keybindService,
@@ -187,16 +195,17 @@ namespace Gw2RotationHelper
 
         private HekiliQueueOverlay CreateOverlay()
         {
-            return new HekiliQueueOverlay(_engine, _keybindService, _iconService, _overlayScale.Value / 100f)
+            return new HekiliQueueOverlay(_engine, _keybindService, _iconService, _overlayScale.Value / 100f, _overlayNextSkills.Value)
             {
                 Parent = GameService.Graphics.SpriteScreen,
                 Location = _overlayLocation.Value,
                 Visible = _overlayVisible.Value,
-                Locked = _overlayLocked.Value
+                Locked = _overlayLocked.Value,
+                BackgroundOpacity = _overlayOpacity.Value / 100f
             };
         }
 
-        /// <summary>The overlay lays its tiles out once, so a new scale means a new overlay at the same place.</summary>
+        /// <summary>The overlay lays its tiles out once, so a new size or tile count means a new overlay at the same place.</summary>
         private void RecreateOverlay()
         {
             if (_overlay == null) return;
