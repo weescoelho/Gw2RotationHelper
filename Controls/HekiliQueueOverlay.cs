@@ -48,7 +48,7 @@ namespace Gw2RotationHelper.Controls
             _keybinds = keybinds;
             _icons = icons;
 
-            this.Size = new Point(520, 122);
+            this.Size = new Point(650, 122);
             this.Location = new Point(300, 300);
             this.ZIndex = 100;
             this.ClipsBounds = false;
@@ -67,7 +67,7 @@ namespace Gw2RotationHelper.Controls
             {
                 Parent = _background,
                 Location = new Point(10, 4),
-                Size = new Point(490, 20),
+                Size = new Point(630, 20),
                 ShowShadow = true,
                 TextColor = new Color(255, 220, 130),
                 AutoSizeWidth = false,
@@ -78,16 +78,16 @@ namespace Gw2RotationHelper.Controls
             {
                 Parent = _background,
                 Location = new Point(10, 44),
-                Size = new Point(490, 30),
+                Size = new Point(630, 30),
                 Text = "No rotation yet. Click the module icon to set one up.",
                 ShowShadow = true,
                 AutoSizeWidth = false,
                 AutoSizeHeight = false
             };
 
-            _tiles.Add(CreateTile(new Point(8, 26), new Point(170, 84), 64, GameService.Content.DefaultFont18));
+            _tiles.Add(CreateTile(new Point(8, 26), new Point(190, 84), 64, GameService.Content.DefaultFont18));
             for (int i = 0; i < NextCount; i++)
-                _tiles.Add(CreateTile(new Point(184 + i * 110, 34), new Point(104, 70), 44, GameService.Content.DefaultFont14));
+                _tiles.Add(CreateTile(new Point(210 + i * 148, 34), new Point(138, 76), 44, GameService.Content.DefaultFont14));
 
             _engine.StateChanged += OnSourceChanged;
             _keybinds.KeybindsChanged += OnSourceChanged;
@@ -187,7 +187,7 @@ namespace Gw2RotationHelper.Controls
             var key = _keybinds.GetLabel(step.Slots);
             tile.Key.Text = key.Length > 0 ? key : "no key";
             tile.Key.TextColor = key.Length > 0 ? Color.White : MissingKeyColor;
-            tile.Name.Text = step.Name;
+            tile.Name.Text = DisplayName(step.Name);
 
             var texture = step.HasIcon ? _icons?.GetIcon(step.IconUrl) : null;
             tile.Icon.Texture = texture;
@@ -197,6 +197,17 @@ namespace Gw2RotationHelper.Controls
 
             var tooltip = key.Length > 0 ? $"{step.Name} [{key}]" : $"{step.Name} (no key set - open the editor and click this step)";
             tile.Panel.BasicTooltipText = tooltip;
+        }
+
+        /// <summary>
+        /// Short name for a tile. Morph skills are named "Offensive Protocol: Obliterate"; the part after the
+        /// colon is what the player recognises, and it is the only part that fits in a tile.
+        /// </summary>
+        private static string DisplayName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return string.Empty;
+            int colon = name.LastIndexOf(':');
+            return colon >= 0 && colon < name.Length - 1 ? name.Substring(colon + 1).Trim() : name;
         }
 
         private void OnDragStart(object sender, Blish_HUD.Input.MouseEventArgs e)
