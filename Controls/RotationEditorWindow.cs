@@ -143,8 +143,6 @@ namespace Gw2RotationHelper.Controls
                 Text = "Click a step above to set which key it uses."
             };
             _slotDropdown = new Dropdown { Parent = _background, Location = new Point(620, 490), Width = 180, Visible = false };
-            _slotDropdown.Items.Add(AutoSlot);
-            foreach (var slot in SlotNames.Assignable) _slotDropdown.Items.Add(slot.ToString());
             _slotDropdown.ValueChanged += OnSlotChosen;
 
             // Actions
@@ -473,20 +471,32 @@ namespace Gw2RotationHelper.Controls
                 else
                 {
                     _stepLabel.Text = $"Key slot for '{step.Name}' (applies everywhere it appears in this profile):";
+                    // Rebuilt on every selection so each option shows the key currently bound to it.
+                    _slotDropdown.Items.Clear();
+                    _slotDropdown.Items.Add(AutoSlot);
+                    foreach (var option in SlotNames.Assignable) _slotDropdown.Items.Add(SlotOption(option));
                     _slotDropdown.Visible = true;
                     _slotDropdown.SelectedItem = _current.SlotOverrides.TryGetValue(step.OverrideKey, out var chosen)
-                        && SlotNames.TryParse(chosen, out var slot) ? slot.ToString() : AutoSlot;
+                        && SlotNames.TryParse(chosen, out var slot) ? SlotOption(slot) : AutoSlot;
                 }
             }
             finally { _suppressEvents = false; }
             _previewDirty = true;
         }
 
+        /// <summary>Dropdown text for a slot: its name, then the key bound to it ("Utility1  [E]").</summary>
+        private string SlotOption(LogicalSlot slot)
+        {
+            var key = _keybinds.GetLabel(slot);
+            return key.Length > 0 ? $"{slot}  [{key}]" : slot.ToString();
+        }
+
         private void OnSlotChosen(object sender, ValueChangedEventArgs e)
         {
             if (_suppressEvents || _current == null || string.IsNullOrEmpty(_selectedOverrideKey)) return;
+            if (string.IsNullOrEmpty(e.CurrentValue)) return;
             if (e.CurrentValue == AutoSlot) _current.SlotOverrides.Remove(_selectedOverrideKey);
-            else _current.SlotOverrides[_selectedOverrideKey] = e.CurrentValue;
+            else _current.SlotOverrides[_selectedOverrideKey] = e.CurrentValue.Split(' ')[0];
             _previewDirty = true;
             SetStatus("Slot changed. Save & use to apply it to the overlay.");
         }

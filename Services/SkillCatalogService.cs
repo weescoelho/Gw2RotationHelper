@@ -20,7 +20,7 @@ namespace Gw2RotationHelper.Services
     /// </summary>
     public class SkillCatalogService : ISkillLookup
     {
-        private const int CacheVersion = 2;
+        private const int CacheVersion = 3;
         private static readonly Logger Logger = Logger.GetLogger<SkillCatalogService>();
 
         private readonly Gw2ApiManager _gw2ApiManager;
@@ -185,8 +185,39 @@ namespace Gw2RotationHelper.Services
                 data.Skills.Add(cached);
             }
 
+            await AddUnlistedSkillsAsync(client, data, profession).ConfigureAwait(false);
+
             Logger.Info($"Fetched {data.Skills.Count} skills for {profession}.");
             return ProfessionCatalog.Build(data);
+        }
+
+        /// <summary>
+        /// Some skills are not reachable from the profession at all: the Amalgam morph skills
+        /// ("Offensive Protocol: Obliterate") have no profession in the API. So the rest of the skill list
+        /// is scanned once and whatever belongs to this profession, or to nobody, is kept for name lookups.
+        /// They are added last, so a real profession skill always wins a name clash.
+        /// </summary>
+        private static async Task AddUnlistedSkillsAsync(Gw2Sharp.WebApi.IGw2WebApiClient client, CatalogData data, string profession)
+        {
+            try
+            {
+                var known = new HashSet<int>(data.Skills.Select(s => s.Id));
+                var allIds = await client.V2.Skills.IdsAsync().ConfigureAwait(false);
+                var others = await FetchSkillsAsync(client, allIds.Where(id => !known.Contains(id))).ConfigureAwait(false);
+
+                foreach (var skill in others)
+                {
+                    if (string.IsNullOrWhiteSpace(skill.Name) || skill.Icon == null) continue;
+                    var owners = skill.Professions;
+                    bool unowned = owners == null || owners.Count == 0;
+                    if (unowned || owners.Any(p => string.Equals(p, profession, StringComparison.OrdinalIgnoreCase)))
+                        data.Skills.Add(ToCached(skill, profession));
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn(ex, "Could not scan the full skill list. Skills outside the profession list will have no icon.");
+            }
         }
 
         private static async Task<List<Skill>> FetchSkillsAsync(Gw2Sharp.WebApi.IGw2WebApiClient client, IEnumerable<int> ids)
