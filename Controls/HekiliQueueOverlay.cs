@@ -10,7 +10,7 @@ using MonoGame.Extended.BitmapFonts;
 namespace Gw2RotationHelper.Controls
 {
     /// <summary>
-    /// The on-screen queue: the step to press now (large) and the next three, with the line label above.
+    /// The on-screen queue: the step to press now (large) and the ones that follow, with the line label above.
     ///
     /// Two layouts. Normal: icon on the left, key and skill name on the right. Compact (below
     /// <see cref="CompactThreshold"/>): icon on top, key underneath, no name. The key is always shown.
@@ -20,7 +20,6 @@ namespace Gw2RotationHelper.Controls
     /// </summary>
     public class HekiliQueueOverlay : Container
     {
-        private const int NextCount = 3;
         private const float CompactThreshold = 0.7f;
 
         /// <summary>Text height in pixels. It does not scale: the game fonts have a fixed minimum size.</summary>
@@ -29,6 +28,7 @@ namespace Gw2RotationHelper.Controls
         private static readonly Color MissingKeyColor = new Color(255, 120, 120);
         private static readonly Color HeaderColor = new Color(255, 220, 130);
         private static readonly Color SwapTextColor = new Color(255, 160, 50);
+        private static readonly Color BoxColor = new Color(Color.Black, 0.45f);
         private static readonly Color TileColor = new Color(Color.Black, 0.35f);
         private static readonly Color SwapTileColor = new Color(190, 100, 10, 210);
 
@@ -37,6 +37,7 @@ namespace Gw2RotationHelper.Controls
         private readonly IconService _icons;
         private readonly float _scale;
         private readonly bool _compact;
+        private readonly int _nextCount;
 
         private readonly Panel _background;
         private readonly Label _headerLabel;
@@ -50,6 +51,20 @@ namespace Gw2RotationHelper.Controls
 
         public bool Locked { get; set; }
 
+        private float _backgroundOpacity = 1f;
+
+        /// <summary>How visible the boxes behind the skills are, 0 to 1. Icons and keys always stay solid.</summary>
+        public float BackgroundOpacity
+        {
+            get => _backgroundOpacity;
+            set
+            {
+                _backgroundOpacity = Math.Max(0f, Math.Min(1f, value));
+                _background.BackgroundColor = BoxColor * _backgroundOpacity;
+                _refreshPending = true;
+            }
+        }
+
         private class Tile
         {
             public Panel Panel;
@@ -60,13 +75,15 @@ namespace Gw2RotationHelper.Controls
         }
 
         /// <param name="scale">1.0 is the designed size; 0.5 to 1.5 is the range offered in the settings.</param>
-        public HekiliQueueOverlay(RotationEngine engine, KeybindService keybinds, IconService icons, float scale = 1f)
+        /// <param name="nextCount">How many upcoming steps are shown after the current one.</param>
+        public HekiliQueueOverlay(RotationEngine engine, KeybindService keybinds, IconService icons, float scale = 1f, int nextCount = 3)
         {
             _engine = engine;
             _keybinds = keybinds;
             _icons = icons;
             _scale = Math.Max(0.5f, Math.Min(1.5f, scale));
             _compact = _scale < CompactThreshold;
+            _nextCount = Math.Max(1, Math.Min(8, nextCount));
 
             this.Location = new Point(300, 300);
             this.ZIndex = 100;
@@ -76,7 +93,7 @@ namespace Gw2RotationHelper.Controls
             {
                 Parent = this,
                 Location = Point.Zero,
-                BackgroundColor = new Color(Color.Black, 0.45f),
+                BackgroundColor = BoxColor,
                 CanScroll = false
             };
             _background.LeftMouseButtonPressed += OnDragStart;
@@ -112,10 +129,10 @@ namespace Gw2RotationHelper.Controls
 
             int top = Math.Max(S(26), KeyHeight + 4);
             AddNormalTile(new Point(S(8), top), new Point(S(190), S(84)), S(64), currentKeyFont, nameFont);
-            for (int i = 0; i < NextCount; i++)
+            for (int i = 0; i < _nextCount; i++)
                 AddNormalTile(new Point(S(210 + i * 148), top + S(8)), new Point(S(138), S(76)), S(44), nextKeyFont, nameFont);
 
-            return new Point(S(650), top + S(84) + S(8));
+            return new Point(S(206 + _nextCount * 148), top + S(84) + S(8));
         }
 
         private void AddNormalTile(Point location, Point size, int iconSize, BitmapFont keyFont, BitmapFont nameFont)
@@ -150,7 +167,7 @@ namespace Gw2RotationHelper.Controls
             AddCompactTile(new Point(x, top), new Point(currentWidth, currentHeight), currentIcon, GameService.Content.DefaultFont14);
             x += currentWidth + gap;
 
-            for (int i = 0; i < NextCount; i++)
+            for (int i = 0; i < _nextCount; i++)
             {
                 // Bottom aligned, so all the keys sit on one row.
                 AddCompactTile(new Point(x, top + currentHeight - nextHeight), new Point(nextWidth, nextHeight), nextIcon, GameService.Content.DefaultFont12);
@@ -259,7 +276,10 @@ namespace Gw2RotationHelper.Controls
             tile.Key.Text = key.Length > 0 ? key : "?";
             tile.Key.TextColor = key.Length > 0 ? Color.White : MissingKeyColor;
             if (tile.Name != null) tile.Name.Text = step.IsSwap ? SwapText(step) : DisplayName(step.Name);
-            tile.Panel.BackgroundColor = step.IsSwap ? SwapTileColor : TileColor;
+            // The swap warning keeps at least half strength, so it is still seen with the boxes turned off.
+            tile.Panel.BackgroundColor = step.IsSwap
+                ? SwapTileColor * Math.Max(_backgroundOpacity, 0.5f)
+                : TileColor * _backgroundOpacity;
 
             var texture = step.HasIcon ? _icons?.GetIcon(step.IconUrl) : null;
             tile.Icon.Texture = texture;

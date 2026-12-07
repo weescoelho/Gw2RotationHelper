@@ -10,7 +10,8 @@ You write the skill sequence for each line of your rotation (the way community g
 
 ## What it does
 
-- **On-screen queue:** shows the current step, highlighted with its icon and key, plus the next three. It can be dragged and locked.
+- **On-screen queue:** shows the current step, highlighted with its icon and key, plus the next ones. It can be dragged and locked.
+- **Swap warnings:** when the next skills are on another weapon, kit or shroud, an orange step tells you to switch, and the header announces it one step ahead.
 - **Rotation by lines:** each line has a label and a sequence, for example `Spear 3 > 2 > 5`. Lines are played top to bottom and start over at the end.
 - **Openers:** untick *Loop* on a line to have it play only at the start.
 - **Your keybinds:** the module reads the keybind file that GW2 exports itself. It works whatever language the client uses, including mouse buttons and combinations such as `Ctrl+R`.
@@ -56,6 +57,7 @@ The file is saved to `Documents\Guild Wars 2\InputBinds\`. The module reads it a
 - **Click the module icon** (screen corner) to open the editor.
 - **Right-click the same icon** for the menu: show/hide the overlay, lock it, restart the rotation.
 - **Overlay size:** in Blish HUD's settings, *Overlay size (%)* goes from 50 to 150. Below 70% the overlay turns compact: icon with the key underneath, without the skill name (hover to see it).
+- **Opacity and queue length:** *Opacity (%)* fades the box behind the skills, from 0 to 100 (icons and keys stay solid); *Next skills* shows 1 to 8 upcoming skills.
 - In Blish HUD's settings you can set one key to restart the rotation and another to skip a step, in case you fall out of sync.
 
 ## Privacy and terms
