@@ -18,3 +18,7 @@ Thumbs.db
 # Python caches (skill scripts)
 __pycache__/
 *.pyc
+
+# Local tooling and planning (kept on disk, not versioned)
+.opencode/
+.specs/
