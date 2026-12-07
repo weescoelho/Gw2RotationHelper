@@ -55,6 +55,7 @@ The file is saved to `Documents\Guild Wars 2\InputBinds\`. The module reads it a
 
 - **Click the module icon** (screen corner) to open the editor.
 - **Right-click the same icon** for the menu: show/hide the overlay, lock it, restart the rotation.
+- **Overlay size:** in Blish HUD's settings, *Overlay size (%)* goes from 50 to 150. Below 70% the overlay turns compact: icon with the key underneath, without the skill name (hover to see it).
 - In Blish HUD's settings you can set one key to restart the rotation and another to skip a step, in case you fall out of sync.
 
 ## Privacy and terms

@@ -55,6 +55,7 @@ O arquivo é salvo em `Documentos\Guild Wars 2\InputBinds\`. O módulo o lê aut
 
 - **Clique no ícone do módulo** (canto da tela) para abrir o editor.
 - **Clique com o botão direito** no mesmo ícone para o menu: mostrar/esconder o overlay, travar, reiniciar a rotação.
+- **Tamanho do overlay:** nas configurações do Blish HUD, *Overlay size (%)* vai de 50 a 150. Abaixo de 70% o overlay fica compacto: ícone com a tecla embaixo, sem o nome da skill (passe o mouse para ver).
 - Nas configurações do Blish HUD você pode definir uma tecla para reiniciar a rotação e outra para pular um passo, caso perca o sincronismo.
 
 ## Privacidade e termos
