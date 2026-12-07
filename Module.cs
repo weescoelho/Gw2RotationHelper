@@ -38,6 +38,7 @@ namespace Gw2RotationHelper
         private SettingEntry<bool> _overlayVisible;
         private SettingEntry<bool> _overlayLocked;
         private SettingEntry<Point> _overlayLocation;
+        private SettingEntry<int> _overlayScale;
         private SettingEntry<int> _resetSeconds;
         private SettingEntry<KeyBinding> _resetKey;
         private SettingEntry<KeyBinding> _skipKey;
@@ -68,12 +69,14 @@ namespace Gw2RotationHelper
             _overlayVisible = overlay.DefineSetting("Visible", true, () => "Show Overlay", () => "Show or hide the rotation queue overlay.");
             _overlayLocked = overlay.DefineSetting("Locked", false, () => "Lock Overlay", () => "Prevent dragging the overlay.");
             _overlayLocation = overlay.DefineSetting("Location", new Point(300, 300), () => "Overlay Location", () => "Overlay screen position.");
+            _overlayScale = overlay.DefineSetting("Scale", 100, () => "Overlay size (%)", () => "Makes the overlay smaller or larger. 50% is the smallest, 150% the largest.");
+            _overlayScale.SetRange(50, 150);
 
             var queue = settings.AddSubCollection("Queue", true, () => "Queue");
-            _resetSeconds = queue.DefineSetting("ResetSeconds", 5, () => "Reset after (seconds out of combat)", () => "The rotation returns to its first step after this long out of combat.");
+            _resetSeconds = queue.DefineSetting("ResetSeconds", 5, () => "Reset (s)", () => "Seconds out of combat before the rotation returns to its first step.");
             _resetSeconds.SetRange(1, 30);
-            _resetKey = queue.DefineSetting("ResetKey", new KeyBinding(Keys.None), () => "Restart rotation", () => "Key that sends the queue back to the first step.");
-            _skipKey = queue.DefineSetting("SkipKey", new KeyBinding(Keys.None), () => "Skip one step", () => "Key that moves the queue one step forward, to resync by hand.");
+            _resetKey = queue.DefineSetting("ResetKey", new KeyBinding(Keys.None), () => "Restart key", () => "Key that sends the queue back to the first step. Click the box and press a key.");
+            _skipKey = queue.DefineSetting("SkipKey", new KeyBinding(Keys.None), () => "Skip key", () => "Key that moves the queue one step forward, to resync by hand. Click the box and press a key.");
         }
 
         protected override void Initialize()
@@ -122,13 +125,8 @@ namespace Gw2RotationHelper
 
         protected override void OnModuleLoaded(EventArgs e)
         {
-            _overlay = new HekiliQueueOverlay(_engine, _keybindService, _iconService)
-            {
-                Parent = GameService.Graphics.SpriteScreen,
-                Location = _overlayLocation.Value,
-                Visible = _overlayVisible.Value,
-                Locked = _overlayLocked.Value
-            };
+            _overlay = CreateOverlay();
+            _overlayScale.SettingChanged += (s, args) => RecreateOverlay();
 
             _editor = new RotationEditorWindow(
                 _keybindService,
@@ -186,6 +184,28 @@ namespace Gw2RotationHelper
 
         private void OnResetKey(object sender, EventArgs e) { _engine?.Reset(); }
         private void OnSkipKey(object sender, EventArgs e) { _engine?.Skip(); }
+
+        private HekiliQueueOverlay CreateOverlay()
+        {
+            return new HekiliQueueOverlay(_engine, _keybindService, _iconService, _overlayScale.Value / 100f)
+            {
+                Parent = GameService.Graphics.SpriteScreen,
+                Location = _overlayLocation.Value,
+                Visible = _overlayVisible.Value,
+                Locked = _overlayLocked.Value
+            };
+        }
+
+        /// <summary>The overlay lays its tiles out once, so a new scale means a new overlay at the same place.</summary>
+        private void RecreateOverlay()
+        {
+            if (_overlay == null) return;
+            var location = _overlay.Location;
+            _overlay.Dispose();
+            _overlay = CreateOverlay();
+            _overlay.Location = location;
+            _overlayLocation.Value = location;
+        }
 
         private void ToggleEditor()
         {
