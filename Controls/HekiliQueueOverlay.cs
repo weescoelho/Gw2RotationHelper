@@ -27,6 +27,10 @@ namespace Gw2RotationHelper.Controls
         private const int KeyHeight = 18;
 
         private static readonly Color MissingKeyColor = new Color(255, 120, 120);
+        private static readonly Color HeaderColor = new Color(255, 220, 130);
+        private static readonly Color SwapTextColor = new Color(255, 160, 50);
+        private static readonly Color TileColor = new Color(Color.Black, 0.35f);
+        private static readonly Color SwapTileColor = new Color(190, 100, 10, 210);
 
         private readonly RotationEngine _engine;
         private readonly KeybindService _keybinds;
@@ -225,9 +229,26 @@ namespace Gw2RotationHelper.Controls
 
             var current = steps[0];
             var header = !string.IsNullOrWhiteSpace(current.LineLabel) ? current.LineLabel : current.Context;
-            _headerLabel.Text = string.IsNullOrWhiteSpace(header)
-                ? $"Step {_engine.CurrentIndex + 1}/{_engine.StepCount}"
-                : $"{header}   ({_engine.CurrentIndex + 1}/{_engine.StepCount})";
+            var progress = string.IsNullOrWhiteSpace(header)
+                ? $"Step {_engine.Progress}"
+                : $"{header}   ({_engine.Progress})";
+
+            // The header calls the bar change: now, or right after the current press.
+            if (current.IsSwap)
+            {
+                _headerLabel.Text = SwapText(current).ToUpperInvariant();
+                _headerLabel.TextColor = SwapTextColor;
+            }
+            else if (steps.Count > 1 && steps[1].IsSwap)
+            {
+                _headerLabel.Text = "Next: " + SwapText(steps[1]);
+                _headerLabel.TextColor = SwapTextColor;
+            }
+            else
+            {
+                _headerLabel.Text = progress;
+                _headerLabel.TextColor = HeaderColor;
+            }
 
             for (int i = 0; i < _tiles.Count; i++) Paint(_tiles[i], steps[i]);
         }
@@ -237,7 +258,8 @@ namespace Gw2RotationHelper.Controls
             var key = _keybinds.GetLabel(step.Slots);
             tile.Key.Text = key.Length > 0 ? key : "?";
             tile.Key.TextColor = key.Length > 0 ? Color.White : MissingKeyColor;
-            if (tile.Name != null) tile.Name.Text = DisplayName(step.Name);
+            if (tile.Name != null) tile.Name.Text = step.IsSwap ? SwapText(step) : DisplayName(step.Name);
+            tile.Panel.BackgroundColor = step.IsSwap ? SwapTileColor : TileColor;
 
             var texture = step.HasIcon ? _icons?.GetIcon(step.IconUrl) : null;
             tile.Icon.Texture = texture;
@@ -250,6 +272,9 @@ namespace Gw2RotationHelper.Controls
             tile.Panel.BasicTooltipText = tooltip;
             tile.Icon.BasicTooltipText = tooltip;
         }
+
+        private static string SwapText(RotationStep step) =>
+            step.SwapTo.Length > 0 ? "Swap: " + step.SwapTo : "Swap weapons";
 
         /// <summary>
         /// Short name for a tile. Morph skills are named "Offensive Protocol: Obliterate"; the part after the

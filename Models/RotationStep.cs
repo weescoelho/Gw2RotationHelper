@@ -25,6 +25,18 @@ namespace Gw2RotationHelper.Models
         /// <summary>True for steps of an opener line: played on the first pass only.</summary>
         public bool Once { get; set; }
 
+        /// <summary>True for steps skipped on the first pass: a swap only needed once the rotation has wrapped.</summary>
+        public bool LoopOnly { get; set; }
+
+        /// <summary>The step changes the skill bar (weapon swap, kit, shroud).</summary>
+        public bool IsSwap { get; set; }
+
+        /// <summary>The bar the player lands on ("Staff", "Flamethrower"). Empty when unknown.</summary>
+        public string SwapTo { get; set; } = string.Empty;
+
+        /// <summary>Added by the parser; the user did not write it.</summary>
+        public bool IsInserted { get; set; }
+
         /// <summary>Key into <see cref="RotationProfile.SlotOverrides"/> for this step.</summary>
         public string OverrideKey { get; set; } = string.Empty;
 

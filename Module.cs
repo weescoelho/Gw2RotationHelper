@@ -87,7 +87,7 @@ namespace Gw2RotationHelper
 
             _skillCatalog = new SkillCatalogService(Gw2ApiManager, DirectoriesManager);
             _keybindService = new KeybindService();
-            _iconService = new IconService();
+            _iconService = new IconService(ContentsManager);
             _parser = new RotationDslParser(_skillCatalog);
             _engine = new RotationEngine { ResetDelay = TimeSpan.FromSeconds(_resetSeconds.Value) };
         }

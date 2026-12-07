@@ -22,6 +22,7 @@ namespace Gw2RotationHelper.Controls
         private static readonly Color ChipColor = new Color(Color.Black, 0.35f);
         private static readonly Color ChipSelectedColor = new Color(70, 110, 160, 220);
         private static readonly Color ChipNoKeyColor = new Color(150, 40, 40, 220);
+        private static readonly Color ChipSwapColor = new Color(190, 100, 10, 210);
 
         private readonly KeybindService _keybinds;
         private readonly SkillCatalogService _skillCatalog;
@@ -415,15 +416,19 @@ namespace Gw2RotationHelper.Controls
             var key = _keybinds.GetLabel(step.Slots);
             bool selected = _selectedOverrideKey != null && _selectedOverrideKey == step.OverrideKey;
 
+            var title = step.IsSwap && step.SwapTo.Length > 0 ? $"{step.Name}  (swap to {step.SwapTo})" : step.Name;
+            if (step.LoopOnly) title += "\nOnly from the second time through the rotation.";
+            else if (step.Once && step.IsInserted) title += "\nOnly the first time through the rotation.";
+
             var chip = new Panel
             {
                 Parent = parent,
                 Size = new Point(46, 58),
-                BackgroundColor = !step.HasSlot ? ChipNoKeyColor : selected ? ChipSelectedColor : ChipColor,
+                BackgroundColor = !step.HasSlot ? ChipNoKeyColor : selected ? ChipSelectedColor : step.IsSwap ? ChipSwapColor : ChipColor,
                 CanScroll = false,
                 BasicTooltipText = step.HasSlot
-                    ? $"{step.Name}\nKey: {(key.Length > 0 ? key : "unbound")}  ({SlotNames.Short(step.Slots)})\nClick to change the slot."
-                    : $"{step.Name}\nNo key known. Click to pick the slot."
+                    ? $"{title}\nKey: {(key.Length > 0 ? key : "unbound")}  ({SlotNames.Short(step.Slots)})\nClick to change the slot."
+                    : $"{title}\nNo key known. Click to pick the slot."
             };
 
             var texture = step.HasIcon ? _icons.GetIcon(step.IconUrl) : null;

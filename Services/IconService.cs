@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Blish_HUD;
 using Blish_HUD.Content;
+using Blish_HUD.Modules.Managers;
 using Microsoft.Xna.Framework.Graphics;
 
 namespace Gw2RotationHelper.Services
@@ -11,7 +12,13 @@ namespace Gw2RotationHelper.Services
         private static readonly Logger Logger = Logger.GetLogger<IconService>();
         private readonly Dictionary<string, AsyncTexture2D> _cache = new Dictionary<string, AsyncTexture2D>(StringComparer.OrdinalIgnoreCase);
         private readonly object _sync = new object();
+        private readonly ContentsManager _contents;
         private bool _disposed;
+
+        public IconService(ContentsManager contents)
+        {
+            _contents = contents;
+        }
 
         public AsyncTexture2D GetIcon(string url)
         {
@@ -26,7 +33,10 @@ namespace Gw2RotationHelper.Services
                 try
                 {
                     // Blish HUD renders/downloads remote textures and caches them internally as well.
-                    var tex = GameService.Content.GetRenderServiceTexture(url);
+                    // "ref:name.png" is a picture shipped with the module; anything else is a GW2 render URL.
+                    AsyncTexture2D tex = url.StartsWith("ref:", StringComparison.OrdinalIgnoreCase)
+                        ? _contents.GetTexture(url.Substring(4))
+                        : GameService.Content.GetRenderServiceTexture(url);
                     _cache[url] = tex;
                     return tex;
                 }
