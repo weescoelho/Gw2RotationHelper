@@ -1,0 +1,72 @@
+# Builds the module and publishes it as a GitHub release.
+#
+#   Release:  push a tag that matches manifest.json, for example
+#               git tag v0.3.0 && git push origin v0.3.0
+#             The tag and manifest.json "version" must be the same (without the "v").
+#
+#   Test:     Actions > Release > Run workflow. Builds and uploads the .bhm as a
+#             workflow artifact only; nothing is published.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: Build and package
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up .NET SDK 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run tests, build and package
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $expected = ""
+          if ($env:REF_TYPE -eq "tag") { $expected = $env:REF_NAME.TrimStart("v") }
+          ./scripts/package.ps1 -ExpectedVersion $expected
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Gw2RotationHelper
+          path: dist/Gw2RotationHelper.bhm
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    steps:
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: Gw2RotationHelper
+          path: dist
+
+      - name: Create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create $env:TAG dist/Gw2RotationHelper.bhm `
+            --repo "$env:GITHUB_REPOSITORY" `
+            --title "GW2 Rotation Helper $env:TAG" `
+            --generate-notes

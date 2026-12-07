@@ -8,185 +8,200 @@ using Microsoft.Xna.Framework;
 
 namespace Gw2RotationHelper.Controls
 {
+    /// <summary>
+    /// The on-screen queue: the step to press now (large) and the next three. Each tile shows the skill icon
+    /// and the key the player has bound to it. Above them, the label of the line being played.
+    /// </summary>
     public class HekiliQueueOverlay : Container
     {
+        private const int NextCount = 3;
+        private static readonly Color MissingKeyColor = new Color(255, 120, 120);
+
         private readonly RotationEngine _engine;
         private readonly KeybindService _keybinds;
+        private readonly IconService _icons;
 
         private readonly Panel _background;
+        private readonly Label _headerLabel;
         private readonly Label _emptyLabel;
+        private readonly List<Tile> _tiles = new List<Tile>();
 
-        private readonly Panel _currentPanel;
-        private readonly Label _currentKeyLabel;
-        private readonly Label _currentNameLabel;
-        private readonly List<Label> _nextLabels = new List<Label>();
-
-        private bool _locked;
         private bool _dragging;
         private Point _dragStartMouse;
         private Point _dragStartLocation;
+        private volatile bool _refreshPending = true;
 
-        public bool Locked { get => _locked; set { _locked = value; } }
+        public bool Locked { get; set; }
 
-        public HekiliQueueOverlay(RotationEngine engine, KeybindService keybinds)
+        private class Tile
+        {
+            public Panel Panel;
+            public Image Icon;
+            public Label Fallback;
+            public Label Key;
+            public Label Name;
+        }
+
+        public HekiliQueueOverlay(RotationEngine engine, KeybindService keybinds, IconService icons)
         {
             _engine = engine;
             _keybinds = keybinds;
+            _icons = icons;
 
-            this.Size = new Point(430, 96);
+            this.Size = new Point(520, 122);
             this.Location = new Point(300, 300);
             this.ZIndex = 100;
-            this.Visible = true;
             this.ClipsBounds = false;
 
-            _background = new Panel()
+            _background = new Panel
             {
                 Parent = this,
-                Location = new Point(0, 0),
+                Location = Point.Zero,
                 Size = this.Size,
-                BackgroundColor = new Color(Color.Black, 0.55f),
+                BackgroundColor = new Color(Color.Black, 0.45f),
                 ShowBorder = true,
-                Title = "",
                 CanScroll = false
             };
 
-            _emptyLabel = new Label()
+            _headerLabel = new Label
             {
                 Parent = _background,
-                Location = new Point(10, 34),
-                Size = new Point(400, 30),
-                Text = "Sem perfil ativo. Clique no icone do modulo para abrir o editor.",
+                Location = new Point(10, 4),
+                Size = new Point(490, 20),
+                ShowShadow = true,
+                TextColor = new Color(255, 220, 130),
+                AutoSizeWidth = false,
+                AutoSizeHeight = false
+            };
+
+            _emptyLabel = new Label
+            {
+                Parent = _background,
+                Location = new Point(10, 44),
+                Size = new Point(490, 30),
+                Text = "No rotation yet. Click the module icon to set one up.",
                 ShowShadow = true,
                 AutoSizeWidth = false,
                 AutoSizeHeight = false
             };
 
-            _currentPanel = new Panel()
+            _tiles.Add(CreateTile(new Point(8, 26), new Point(170, 84), 64, GameService.Content.DefaultFont18));
+            for (int i = 0; i < NextCount; i++)
+                _tiles.Add(CreateTile(new Point(184 + i * 110, 34), new Point(104, 70), 44, GameService.Content.DefaultFont14));
+
+            _engine.StateChanged += OnSourceChanged;
+            _keybinds.KeybindsChanged += OnSourceChanged;
+
+            _background.LeftMouseButtonPressed += OnDragStart;
+            GameService.Input.Mouse.LeftMouseButtonReleased += OnDragEnd;
+        }
+
+        private Tile CreateTile(Point location, Point size, int iconSize, MonoGame.Extended.BitmapFonts.BitmapFont keyFont)
+        {
+            var panel = new Panel
             {
                 Parent = _background,
-                Location = new Point(8, 8),
-                Size = new Point(128, 80),
+                Location = location,
+                Size = size,
                 BackgroundColor = new Color(Color.Black, 0.25f),
                 ShowBorder = true,
                 CanScroll = false
             };
+            panel.LeftMouseButtonPressed += OnDragStart;
 
-            _currentKeyLabel = new Label()
+            int iconY = (size.Y - iconSize) / 2 - 2;
+            int textX = iconSize + 10;
+            int textWidth = size.X - textX - 6;
+
+            var icon = new Image { Parent = panel, Location = new Point(4, iconY), Size = new Point(iconSize, iconSize) };
+            icon.LeftMouseButtonPressed += OnDragStart;
+
+            // Shown in place of the icon when the skill could not be resolved: the bar position ("3", "F2").
+            var fallback = new Label
             {
-                Parent = _currentPanel,
-                Location = new Point(6, 4),
-                Size = new Point(116, 22),
-                Text = "",
-                ShowShadow = true,
+                Parent = panel,
+                Location = new Point(4, iconY),
+                Size = new Point(iconSize, iconSize),
                 Font = GameService.Content.DefaultFont18,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Middle,
+                BackgroundColor = new Color(60, 60, 60, 200),
+                ShowShadow = true,
+                AutoSizeWidth = false,
+                AutoSizeHeight = false,
+                Visible = false
+            };
+
+            var key = new Label
+            {
+                Parent = panel,
+                Location = new Point(textX, 2),
+                Size = new Point(textWidth, 24),
+                Font = keyFont,
+                ShowShadow = true,
                 AutoSizeWidth = false,
                 AutoSizeHeight = false
             };
 
-            _currentNameLabel = new Label()
+            var name = new Label
             {
-                Parent = _currentPanel,
-                Location = new Point(6, 28),
-                Size = new Point(116, 46),
-                Text = "",
+                Parent = panel,
+                Location = new Point(textX, 26),
+                Size = new Point(textWidth, size.Y - 34),
                 ShowShadow = true,
                 WrapText = true,
+                VerticalAlignment = VerticalAlignment.Top,
                 AutoSizeWidth = false,
                 AutoSizeHeight = false
             };
 
-            int x = 144;
-            for (int i = 0; i < 3; i++)
-            {
-                var panel = new Panel()
-                {
-                    Parent = _background,
-                    Location = new Point(x, 16),
-                    Size = new Point(88, 64),
-                    BackgroundColor = new Color(Color.Black, 0.15f),
-                    ShowBorder = true,
-                    CanScroll = false
-                };
-
-                var lbl = new Label()
-                {
-                    Parent = panel,
-                    Location = new Point(4, 4),
-                    Size = new Point(80, 56),
-                    Text = "",
-                    ShowShadow = true,
-                    WrapText = true,
-                    AutoSizeWidth = false,
-                    AutoSizeHeight = false
-                };
-
-                _nextLabels.Add(lbl);
-                x += 94;
-            }
-
-            _engine.StateChanged += OnEngineStateChanged;
-            _keybinds.KeybindsChanged += OnKeybindsChanged;
-
-            _background.LeftMouseButtonPressed += OnDragStart;
-            _background.LeftMouseButtonReleased += OnDragEnd;
-            _currentPanel.LeftMouseButtonPressed += OnDragStart;
-            _currentPanel.LeftMouseButtonReleased += OnDragEnd;
-
-            Refresh();
+            return new Tile { Panel = panel, Icon = icon, Fallback = fallback, Key = key, Name = name };
         }
 
-        private void OnEngineStateChanged(object sender, EventArgs e) { Refresh(); }
-        private void OnKeybindsChanged(object sender, EventArgs e) { Refresh(); }
+        // Raised from the input hook or the file watcher thread: only flag, repaint on the UI thread.
+        private void OnSourceChanged(object sender, EventArgs e) { _refreshPending = true; }
 
-        public void Refresh()
+        public void Refresh() { _refreshPending = true; }
+
+        private void Repaint()
         {
-            var steps = _engine.GetUpcomingSteps(4);
-            bool hasSteps = steps != null && steps.Count > 0 && _engine.StepCount > 0;
-            _emptyLabel.Visible = !hasSteps;
-            _currentPanel.Visible = hasSteps;
-            foreach (var lbl in _nextLabels) lbl.Parent.Visible = hasSteps;
+            var steps = _engine.GetUpcomingSteps(_tiles.Count);
+            bool hasSteps = steps.Count > 0;
 
-            if (!hasSteps)
-            {
-                _currentKeyLabel.Text = "";
-                _currentNameLabel.Text = "";
-                foreach (var lbl in _nextLabels) lbl.Text = "";
-                return;
-            }
+            _emptyLabel.Visible = !hasSteps;
+            _headerLabel.Visible = hasSteps;
+            foreach (var tile in _tiles) tile.Panel.Visible = hasSteps;
+            if (!hasSteps) return;
 
             var current = steps[0];
-            var key = _keybinds.GetLabelForSlotName(current.Slot);
-            _currentKeyLabel.Text = string.IsNullOrWhiteSpace(key) ? " " : $"[{key}]";
-            _currentNameLabel.Text = FormatStepName(current);
+            var header = !string.IsNullOrWhiteSpace(current.LineLabel) ? current.LineLabel : current.Context;
+            _headerLabel.Text = string.IsNullOrWhiteSpace(header)
+                ? $"Step {_engine.CurrentIndex + 1}/{_engine.StepCount}"
+                : $"{header}   ({_engine.CurrentIndex + 1}/{_engine.StepCount})";
 
-            for (int i = 0; i < _nextLabels.Count; i++)
-            {
-                var stepIndex = i + 1;
-                if (stepIndex < steps.Count)
-                {
-                    var s = steps[stepIndex];
-                    var k = _keybinds.GetLabelForSlotName(s.Slot);
-                    _nextLabels[i].Text = (string.IsNullOrWhiteSpace(k) ? "" : $"[{k}] ") + FormatStepName(s);
-                }
-                else
-                {
-                    _nextLabels[i].Text = "";
-                }
-            }
+            for (int i = 0; i < _tiles.Count; i++) Paint(_tiles[i], steps[i]);
         }
 
-        private static string FormatStepName(RotationStep step)
+        private void Paint(Tile tile, RotationStep step)
         {
-            if (step == null) return "";
-            var name = string.IsNullOrWhiteSpace(step.Name) ? step.SourceToken : step.Name;
-            if (step.AlternativeNames != null && step.AlternativeNames.Count > 0)
-                name = name + " / " + string.Join(" / ", step.AlternativeNames);
-            return name;
+            var key = _keybinds.GetLabel(step.Slots);
+            tile.Key.Text = key.Length > 0 ? key : "no key";
+            tile.Key.TextColor = key.Length > 0 ? Color.White : MissingKeyColor;
+            tile.Name.Text = step.Name;
+
+            var texture = step.HasIcon ? _icons?.GetIcon(step.IconUrl) : null;
+            tile.Icon.Texture = texture;
+            tile.Icon.Visible = texture != null;
+            tile.Fallback.Visible = texture == null;
+            tile.Fallback.Text = SlotNames.Short(step.Slots);
+
+            var tooltip = key.Length > 0 ? $"{step.Name} [{key}]" : $"{step.Name} (no key set - open the editor and click this step)";
+            tile.Panel.BasicTooltipText = tooltip;
         }
 
         private void OnDragStart(object sender, Blish_HUD.Input.MouseEventArgs e)
         {
-            if (_locked) return;
+            if (Locked) return;
             _dragging = true;
             _dragStartMouse = GameService.Input.Mouse.Position;
             _dragStartLocation = this.Location;
@@ -197,19 +212,25 @@ namespace Gw2RotationHelper.Controls
         public override void UpdateContainer(GameTime gameTime)
         {
             base.UpdateContainer(gameTime);
-            if (_dragging && !_locked)
+
+            if (_refreshPending)
+            {
+                _refreshPending = false;
+                Repaint();
+            }
+
+            if (_dragging && !Locked)
             {
                 var mouse = GameService.Input.Mouse.Position;
-                var delta = new Point(mouse.X - _dragStartMouse.X, mouse.Y - _dragStartMouse.Y);
-                this.Location = new Point(_dragStartLocation.X + delta.X, _dragStartLocation.Y + delta.Y);
-                _background.Location = new Point(0, 0);
+                this.Location = new Point(_dragStartLocation.X + mouse.X - _dragStartMouse.X, _dragStartLocation.Y + mouse.Y - _dragStartMouse.Y);
             }
         }
 
         protected override void DisposeControl()
         {
-            _engine.StateChanged -= OnEngineStateChanged;
-            _keybinds.KeybindsChanged -= OnKeybindsChanged;
+            _engine.StateChanged -= OnSourceChanged;
+            _keybinds.KeybindsChanged -= OnSourceChanged;
+            GameService.Input.Mouse.LeftMouseButtonReleased -= OnDragEnd;
             base.DisposeControl();
         }
     }

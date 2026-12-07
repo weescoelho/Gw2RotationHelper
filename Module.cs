@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Blish_HUD;
 using Blish_HUD.Controls;
@@ -24,7 +25,6 @@ namespace Gw2RotationHelper
     public class Module : Blish_HUD.Modules.Module
     {
         internal static readonly Logger Logger = Logger.GetLogger<Module>();
-        internal static Module Instance { get; private set; }
 
         #region Service Managers
         internal SettingsManager SettingsManager => this.ModuleParameters.SettingsManager;
@@ -33,12 +33,18 @@ namespace Gw2RotationHelper
         internal Gw2ApiManager Gw2ApiManager => this.ModuleParameters.Gw2ApiManager;
         #endregion
 
+        private const string CornerIconUrl = "https://render.guildwars2.com/file/F95DFA3FBDCC9E9F317551A903E5A2A6DF1CC7E3/1293677.png";
+
         private SettingEntry<bool> _overlayVisible;
         private SettingEntry<bool> _overlayLocked;
         private SettingEntry<Point> _overlayLocation;
+        private SettingEntry<int> _resetSeconds;
+        private SettingEntry<KeyBinding> _resetKey;
+        private SettingEntry<KeyBinding> _skipKey;
 
         private SkillCatalogService _skillCatalog;
         private KeybindService _keybindService;
+        private IconService _iconService;
         private RotationDslParser _parser;
         private RotationEngine _engine;
 
@@ -48,16 +54,13 @@ namespace Gw2RotationHelper
         private ContextMenuStrip _cornerMenu;
         private ContextMenuStripItem _toggleOverlayItem;
         private ContextMenuStripItem _toggleLockItem;
-        private ContextMenuStripItem _openEditorItem;
 
         private RotationProfileStore _store = new RotationProfileStore();
         private string _profilesPath;
+        private readonly HashSet<int> _mouseButtonsDown = new HashSet<int>();
 
         [ImportingConstructor]
-        public Module([Import("ModuleParameters")] ModuleParameters moduleParameters) : base(moduleParameters)
-        {
-            Instance = this;
-        }
+        public Module([Import("ModuleParameters")] ModuleParameters moduleParameters) : base(moduleParameters) { }
 
         protected override void DefineSettings(SettingCollection settings)
         {
@@ -65,23 +68,28 @@ namespace Gw2RotationHelper
             _overlayVisible = overlay.DefineSetting("Visible", true, () => "Show Overlay", () => "Show or hide the rotation queue overlay.");
             _overlayLocked = overlay.DefineSetting("Locked", false, () => "Lock Overlay", () => "Prevent dragging the overlay.");
             _overlayLocation = overlay.DefineSetting("Location", new Point(300, 300), () => "Overlay Location", () => "Overlay screen position.");
+
+            var queue = settings.AddSubCollection("Queue", true, () => "Queue");
+            _resetSeconds = queue.DefineSetting("ResetSeconds", 5, () => "Reset after (seconds out of combat)", () => "The rotation returns to its first step after this long out of combat.");
+            _resetSeconds.SetRange(1, 30);
+            _resetKey = queue.DefineSetting("ResetKey", new KeyBinding(Keys.None), () => "Restart rotation", () => "Key that sends the queue back to the first step.");
+            _skipKey = queue.DefineSetting("SkipKey", new KeyBinding(Keys.None), () => "Skip one step", () => "Key that moves the queue one step forward, to resync by hand.");
         }
 
         protected override void Initialize()
         {
-            Logger.Info("Gw2RotationHelper initializing.");
-
-            var profilesDir = SafeGetDirectory("profiles");
+            var profilesDir = GetDataDirectory("profiles");
             Directory.CreateDirectory(profilesDir);
             _profilesPath = Path.Combine(profilesDir, "profiles.json");
 
             _skillCatalog = new SkillCatalogService(Gw2ApiManager, DirectoriesManager);
             _keybindService = new KeybindService();
+            _iconService = new IconService();
             _parser = new RotationDslParser(_skillCatalog);
-            _engine = new RotationEngine(_keybindService);
+            _engine = new RotationEngine { ResetDelay = TimeSpan.FromSeconds(_resetSeconds.Value) };
         }
 
-        private string SafeGetDirectory(string name)
+        private string GetDataDirectory(string name)
         {
             try
             {
@@ -93,34 +101,28 @@ namespace Gw2RotationHelper
                 Logger.Warn(ex, $"Could not resolve module directory '{name}'. Using fallback.");
             }
 
-            var fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "Blish HUD", "modules", "gw2-rotation-helper", name);
-            return fallback;
         }
 
         protected override async Task LoadAsync()
         {
             LoadStore();
-
             _keybindService.Initialize();
-            _keybindService.KeybindsChanged += OnKeybindsChanged;
 
-            var active = GetActiveProfile();
-            if (active == null)
+            if (_store.Profiles.Count == 0)
             {
-                active = EnsureExampleProfile();
+                _store.Profiles.AddRange(CreateExampleProfiles());
+                _store.ActiveProfileId = _store.Profiles[0].Id;
                 SaveStore();
             }
 
-            if (active != null)
-            {
-                await ActivateProfileAsync(active).ConfigureAwait(false);
-            }
+            await ActivateProfileAsync(GetActiveProfile()).ConfigureAwait(false);
         }
 
         protected override void OnModuleLoaded(EventArgs e)
         {
-            _overlay = new HekiliQueueOverlay(_engine, _keybindService)
+            _overlay = new HekiliQueueOverlay(_engine, _keybindService, _iconService)
             {
                 Parent = GameService.Graphics.SpriteScreen,
                 Location = _overlayLocation.Value,
@@ -129,10 +131,10 @@ namespace Gw2RotationHelper
             };
 
             _editor = new RotationEditorWindow(
-                _engine,
                 _keybindService,
                 _skillCatalog,
                 _parser,
+                _iconService,
                 () => _store,
                 SaveStore,
                 profile => _ = ActivateProfileAsync(profile))
@@ -142,23 +144,23 @@ namespace Gw2RotationHelper
             };
 
             _cornerMenu = new ContextMenuStrip();
+            _cornerMenu.AddMenuItem("Open Rotation Editor").Click += (s, args) => ToggleEditor();
             _toggleOverlayItem = _cornerMenu.AddMenuItem(_overlayVisible.Value ? "Hide Overlay" : "Show Overlay");
             _toggleOverlayItem.Click += (s, args) => { _overlayVisible.Value = !_overlayVisible.Value; };
             _toggleLockItem = _cornerMenu.AddMenuItem(_overlayLocked.Value ? "Unlock Overlay" : "Lock Overlay");
             _toggleLockItem.Click += (s, args) => { _overlayLocked.Value = !_overlayLocked.Value; };
-            _openEditorItem = _cornerMenu.AddMenuItem("Open Rotation Editor");
-            _openEditorItem.Click += (s, args) => ToggleEditor();
+            _cornerMenu.AddMenuItem("Restart Rotation").Click += (s, args) => _engine?.Reset();
 
-            _cornerIcon = new CornerIcon()
+            _cornerIcon = new CornerIcon
             {
                 IconName = "GW2 Rotation Helper",
                 Priority = 5,
-                Menu = _cornerMenu
+                Menu = _cornerMenu,
+                Icon = _iconService.GetIcon(CornerIconUrl),
+                HoverIcon = _iconService.GetIcon(CornerIconUrl),
+                BasicTooltipText = "GW2 Rotation Helper (click: editor / right-click: menu)"
             };
-            _cornerIcon.Click += (s, args) =>
-            {
-                ToggleEditor();
-            };
+            _cornerIcon.Click += (s, args) => ToggleEditor();
 
             _overlayVisible.SettingChanged += (s, args) =>
             {
@@ -170,16 +172,20 @@ namespace Gw2RotationHelper
                 if (_overlay != null) _overlay.Locked = args.NewValue;
                 if (_toggleLockItem != null) _toggleLockItem.Text = args.NewValue ? "Unlock Overlay" : "Lock Overlay";
             };
-            _overlayLocation.SettingChanged += (s, args) =>
-            {
-                if (_overlay != null) _overlay.Location = args.NewValue;
-            };
+            _resetSeconds.SettingChanged += (s, args) => { if (_engine != null) _engine.ResetDelay = TimeSpan.FromSeconds(args.NewValue); };
+
+            _resetKey.Value.Enabled = true;
+            _resetKey.Value.Activated += OnResetKey;
+            _skipKey.Value.Enabled = true;
+            _skipKey.Value.Activated += OnSkipKey;
 
             GameService.Input.Keyboard.KeyPressed += OnKeyPressed;
 
             base.OnModuleLoaded(e);
-            Logger.Info("Gw2RotationHelper loaded.");
         }
+
+        private void OnResetKey(object sender, EventArgs e) { _engine?.Reset(); }
+        private void OnSkipKey(object sender, EventArgs e) { _engine?.Skip(); }
 
         private void ToggleEditor()
         {
@@ -188,21 +194,15 @@ namespace Gw2RotationHelper
             else _editor.ShowWindow();
         }
 
+        // ---------------------------------------------------------------- input (read only)
+
         private void OnKeyPressed(object sender, KeyboardEventArgs e)
         {
             try
             {
-                // Avoid advancing while user is typing in a text box.
-                if (GameService.Input.Keyboard.TextFieldIsActive()) return;
-
-                if (_engine.HandleKeyPress(e.Key))
-                {
-                    // Persist overlay position occasionally if moved (cheap and safe)
-                    if (_overlay != null && !_overlayLocked.Value)
-                    {
-                        _overlayLocation.Value = _overlay.Location;
-                    }
-                }
+                if (GameService.Input.Keyboard.TextFieldIsActive()) return; // typing in chat or in our editor
+                var slot = _keybindService.Resolve(false, (int)e.Key, CurrentModifiers());
+                _engine.HandleSlot(slot);
             }
             catch (Exception ex)
             {
@@ -210,35 +210,58 @@ namespace Gw2RotationHelper
             }
         }
 
-        private void OnKeybindsChanged(object sender, EventArgs e)
+        private static int CurrentModifiers()
         {
-            Logger.Info("Keybinds reloaded.");
-            _overlay?.Refresh();
+            var active = GameService.Input.Keyboard.ActiveModifiers;
+            int mods = 0;
+            if (active.HasFlag(ModifierKeys.Shift)) mods |= Gw2InputBinds.ModShift;
+            if (active.HasFlag(ModifierKeys.Ctrl)) mods |= Gw2InputBinds.ModCtrl;
+            if (active.HasFlag(ModifierKeys.Alt)) mods |= Gw2InputBinds.ModAlt;
+            return mods;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        /// <summary>
+        /// Skills bound to mouse buttons (Mouse 4/5 are common for heal and weapon swap). Blish HUD only reports
+        /// left/right clicks, so the state of the bound buttons is read once per frame. Nothing is ever sent.
+        /// </summary>
+        private void PollMouseButtons()
+        {
+            var buttons = _keybindService.MouseButtons;
+            if (buttons.Length == 0) return;
+
+            if (!GameService.GameIntegration.Gw2Instance.Gw2HasFocus)
+            {
+                _mouseButtonsDown.Clear();
+                return;
+            }
+
+            foreach (var vk in buttons)
+            {
+                bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+                if (!down) { _mouseButtonsDown.Remove(vk); continue; }
+                if (!_mouseButtonsDown.Add(vk)) continue; // still held from a previous frame
+
+                _engine.HandleSlot(_keybindService.Resolve(true, vk, CurrentModifiers()));
+            }
         }
 
         protected override void Update(GameTime gameTime)
         {
             try
             {
-                var inCombat = false;
-                try
-                {
-                    inCombat = GameService.Gw2Mumble.PlayerCharacter.IsInCombat;
-                }
-                catch
-                {
-                    inCombat = false;
-                }
+                if (_engine == null) return;
+                PollMouseButtons();
 
-                _engine?.Update(gameTime, inCombat);
+                bool inCombat = false;
+                try { inCombat = GameService.Gw2Mumble.IsAvailable && GameService.Gw2Mumble.PlayerCharacter.IsInCombat; }
+                catch { /* Mumble not ready yet */ }
+                _engine.Update(gameTime.ElapsedGameTime, inCombat);
 
-                if (_overlay != null && !_overlayLocked.Value && _overlay.Visible)
-                {
-                    if (_overlayLocation.Value != _overlay.Location)
-                    {
-                        _overlayLocation.Value = _overlay.Location;
-                    }
-                }
+                if (_overlay != null && _overlay.Visible && _overlayLocation.Value != _overlay.Location)
+                    _overlayLocation.Value = _overlay.Location;
             }
             catch (Exception ex)
             {
@@ -246,19 +269,17 @@ namespace Gw2RotationHelper
             }
         }
 
+        // ---------------------------------------------------------------- profiles
+
         private void LoadStore()
         {
+            _store = new RotationProfileStore();
             try
             {
                 if (File.Exists(_profilesPath))
                 {
-                    var json = File.ReadAllText(_profilesPath);
-                    var loaded = JsonConvert.DeserializeObject<RotationProfileStore>(json);
-                    if (loaded != null && loaded.Profiles != null)
-                    {
-                        _store = loaded;
-                        return;
-                    }
+                    var loaded = JsonConvert.DeserializeObject<RotationProfileStore>(File.ReadAllText(_profilesPath));
+                    if (loaded?.Profiles != null) _store = loaded;
                 }
             }
             catch (Exception ex)
@@ -266,7 +287,17 @@ namespace Gw2RotationHelper
                 Logger.Warn(ex, "Failed to load profiles store. Starting fresh.");
             }
 
-            _store = new RotationProfileStore();
+            foreach (var profile in _store.Profiles)
+            {
+                if (profile.Lines == null) profile.Lines = new List<RotationLine>();
+                if (profile.SlotOverrides == null) profile.SlotOverrides = new Dictionary<string, string>();
+
+                // Schema 1 kept the rotation as one block of text.
+                if (profile.Lines.Count == 0 && !string.IsNullOrWhiteSpace(profile.RotationText))
+                    profile.Lines = RotationDslParser.ImportGuideText(profile.RotationText);
+                profile.RotationText = null;
+            }
+            _store.SchemaVersion = 2;
         }
 
         private void SaveStore()
@@ -274,8 +305,8 @@ namespace Gw2RotationHelper
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_profilesPath));
-                var json = JsonConvert.SerializeObject(_store, Formatting.Indented);
-                File.WriteAllText(_profilesPath, json);
+                var settings = new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore, Formatting = Formatting.Indented };
+                File.WriteAllText(_profilesPath, JsonConvert.SerializeObject(_store, settings));
             }
             catch (Exception ex)
             {
@@ -285,95 +316,94 @@ namespace Gw2RotationHelper
 
         private RotationProfile GetActiveProfile()
         {
-            if (_store == null || _store.Profiles == null || _store.Profiles.Count == 0) return null;
-            var active = _store.Profiles.FirstOrDefault(p => p.Id == _store.ActiveProfileId);
-            return active ?? _store.Profiles.FirstOrDefault();
+            return _store.Profiles.FirstOrDefault(p => p.Id == _store.ActiveProfileId) ?? _store.Profiles.FirstOrDefault();
         }
 
-        private RotationProfile EnsureExampleProfile()
+        private static List<RotationProfile> CreateExampleProfiles()
         {
-            if (_store.Profiles == null) _store.Profiles = new List<RotationProfile>();
-            if (_store.Profiles.Count > 0) return GetActiveProfile();
-
-            var example = new RotationProfile
+            return new List<RotationProfile>
             {
-                Name = "Example (PRD) - Engineer",
-                Profession = "Engineer",
-                RotationText =
-                    "Spear 2 > 3 > 5\n" +
-                    "Spear 2\n" +
-                    "Grenade Barrage\n" +
-                    "Shredder Gyro\n" +
-                    "Spear 2 > 2\n"
+                new RotationProfile
+                {
+                    Name = "Example - Amalgam",
+                    Profession = "Engineer",
+                    Lines = new List<RotationLine>
+                    {
+                        new RotationLine { Label = "Flux", Sequence = "Flux State > Evolve (F5)" },
+                        new RotationLine { Label = "Flux", Sequence = "Plasmatic State" },
+                        new RotationLine { Label = "Spear", Sequence = "Spear 3 > 2 > 5" },
+                        new RotationLine { Label = "Flamethrower", Sequence = "Flamethrower 2 > 3 > 5 > 4" }
+                    }
+                },
+                new RotationProfile
+                {
+                    Name = "Example - Ritualist",
+                    Profession = "Necromancer",
+                    Lines = new List<RotationLine>
+                    {
+                        new RotationLine { Label = "Shroud Combo", Sequence = "Shroud 3 > 2 > 4 > 5 > 1 + F2/F3/F4 > Exit Shroud" },
+                        new RotationLine { Label = "Staff", Sequence = "Staff 2 > 3 > 4 > 5 > Swap" },
+                        new RotationLine { Label = "Sword", Sequence = "Sword 2 > 2 > 4 > 4 > 5 > 5" }
+                    }
+                }
             };
-
-            _store.Profiles.Add(example);
-            _store.ActiveProfileId = example.Id;
-            return example;
         }
 
+        /// <summary>Puts a profile on the overlay. Null clears it.</summary>
         private async Task ActivateProfileAsync(RotationProfile profile)
         {
-            if (profile == null) return;
+            if (profile == null)
+            {
+                _engine?.LoadSteps(null);
+                return;
+            }
+
             try
             {
                 _store.ActiveProfileId = profile.Id;
-                await _skillCatalog.EnsureProfessionLoadedAsync(profile.Profession).ConfigureAwait(false);
 
-                var parse = _parser.Parse(profile.Profession, profile.RotationText ?? string.Empty);
-                profile.Steps = parse.Steps ?? new List<RotationStep>();
-                profile.UpdatedAtUtc = DateTime.UtcNow;
+                // Play immediately with what we have, then again with names and icons once the skill list is in.
+                _engine.LoadSteps(_parser.Parse(profile).Steps);
+                if (!_skillCatalog.IsLoaded(profile.Profession))
+                {
+                    await _skillCatalog.EnsureProfessionLoadedAsync(profile.Profession).ConfigureAwait(false);
+                    if (_engine == null || _store.ActiveProfileId != profile.Id) return;
+                    _engine.LoadSteps(_parser.Parse(profile).Steps);
+                }
 
-                _engine.LoadSteps(profile.Steps);
                 SaveStore();
-                Logger.Info($"Activated profile '{profile.Name}' ({profile.Steps.Count} steps).");
+                Logger.Info($"Activated profile '{profile.Name}' ({_engine.StepCount} steps).");
             }
             catch (Exception ex)
             {
-                Logger.Warn(ex, $"Failed to activate profile '{profile?.Name}'.");
-                _engine.LoadSteps(profile.Steps ?? new List<RotationStep>());
+                Logger.Warn(ex, $"Failed to activate profile '{profile.Name}'.");
             }
         }
 
         protected override void Unload()
         {
-            try
-            {
-                if (GameService.Input?.Keyboard != null)
-                {
-                    GameService.Input.Keyboard.KeyPressed -= OnKeyPressed;
-                }
-            }
-            catch { }
+            try { GameService.Input.Keyboard.KeyPressed -= OnKeyPressed; } catch { /* input service already gone */ }
 
-            if (_keybindService != null)
-            {
-                _keybindService.KeybindsChanged -= OnKeybindsChanged;
-                _keybindService.Dispose();
-                _keybindService = null;
-            }
+            if (_resetKey?.Value != null) { _resetKey.Value.Activated -= OnResetKey; _resetKey.Value.Enabled = false; }
+            if (_skipKey?.Value != null) { _skipKey.Value.Activated -= OnSkipKey; _skipKey.Value.Enabled = false; }
 
-            _toggleOverlayItem = null;
-            _toggleLockItem = null;
-            _openEditorItem = null;
+            _keybindService?.Dispose();
+            _keybindService = null;
+
             _cornerMenu?.Dispose();
             _cornerMenu = null;
-
             _cornerIcon?.Dispose();
             _cornerIcon = null;
-
             _editor?.Dispose();
             _editor = null;
-
             _overlay?.Dispose();
             _overlay = null;
 
             _engine = null;
             _parser = null;
+            _iconService?.Dispose();
+            _iconService = null;
             _skillCatalog = null;
-
-            Instance = null;
-            Logger.Info("Gw2RotationHelper unloaded.");
         }
     }
 }

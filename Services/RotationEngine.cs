@@ -1,96 +1,111 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Gw2RotationHelper.Models;
-using Microsoft.Xna.Framework;
 
 namespace Gw2RotationHelper.Services
 {
+    /// <summary>
+    /// The queue. Holds a flat list of steps and a pointer that moves when the player presses the slot
+    /// the current step asks for. It knows nothing about keys, skills or the game.
+    /// </summary>
     public class RotationEngine
     {
-        private readonly KeybindService _keybinds;
         private readonly object _sync = new object();
         private List<RotationStep> _steps = new List<RotationStep>();
-        private int _currentIndex = 0;
+        private bool _hasLoopSteps;
+        private int _currentIndex;
+        private bool _firstPass = true;
         private TimeSpan _outOfCombatTime = TimeSpan.Zero;
-        private bool _wasInCombat = false;
-        private readonly TimeSpan _resetDelay = TimeSpan.FromSeconds(5);
 
         public event EventHandler StateChanged;
 
+        /// <summary>How long out of combat before the rotation returns to its first step.</summary>
+        public TimeSpan ResetDelay { get; set; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>How many steps the player may skip by pressing the key of a later one.</summary>
+        public int Lookahead { get; set; } = 1;
+
         public int CurrentIndex { get { lock (_sync) return _currentIndex; } }
         public int StepCount { get { lock (_sync) return _steps.Count; } }
-
-        public RotationEngine(KeybindService keybinds) { _keybinds = keybinds; }
 
         public void LoadSteps(IList<RotationStep> steps)
         {
             lock (_sync)
             {
                 _steps = steps != null ? new List<RotationStep>(steps) : new List<RotationStep>();
-                _currentIndex = 0;
-                _outOfCombatTime = TimeSpan.Zero;
-                _wasInCombat = false;
+                _hasLoopSteps = _steps.Any(s => !s.Once);
+                Rewind();
             }
             RaiseStateChanged();
         }
 
         public void Reset()
         {
-            lock (_sync) { _currentIndex = 0; _outOfCombatTime = TimeSpan.Zero; }
+            lock (_sync) Rewind();
             RaiseStateChanged();
         }
 
-        public void Update(GameTime gameTime, bool isInCombat)
+        /// <summary>Moves one step forward without a key press (manual resync).</summary>
+        public void Skip()
         {
-            bool shouldReset = false;
             lock (_sync)
             {
-                if (isInCombat)
+                if (_steps.Count == 0) return;
+                MoveTo(Next(new Cursor(_currentIndex, _firstPass)));
+            }
+            RaiseStateChanged();
+        }
+
+        public void Update(TimeSpan elapsed, bool isInCombat)
+        {
+            bool reset = false;
+            lock (_sync)
+            {
+                if (isInCombat || IsAtStart())
                 {
                     _outOfCombatTime = TimeSpan.Zero;
-                    _wasInCombat = true;
                 }
                 else
                 {
-                    if (_wasInCombat || _outOfCombatTime > TimeSpan.Zero || _currentIndex != 0)
+                    _outOfCombatTime += elapsed;
+                    if (_outOfCombatTime >= ResetDelay)
                     {
-                        _outOfCombatTime += gameTime.ElapsedGameTime;
-                        if (_outOfCombatTime >= _resetDelay && _steps.Count > 0 && _currentIndex != 0)
-                        {
-                            _currentIndex = 0;
-                            _outOfCombatTime = TimeSpan.Zero;
-                            _wasInCombat = false;
-                            shouldReset = true;
-                        }
+                        Rewind();
+                        reset = true;
                     }
-                    if (!isInCombat && _outOfCombatTime >= _resetDelay) _wasInCombat = false;
                 }
             }
-            if (shouldReset) RaiseStateChanged();
+            if (reset) RaiseStateChanged();
         }
 
-        public bool HandleKeyPress(Microsoft.Xna.Framework.Input.Keys key)
+        /// <summary>
+        /// Called when the player presses the key of a skill slot. Advances when the slot belongs to the
+        /// current step, or to one of the next <see cref="Lookahead"/> steps (the player skipped ahead).
+        /// Steps without a known key never block: they are walked over for free.
+        /// </summary>
+        public bool HandleSlot(LogicalSlot pressed)
         {
-            var slot = _keybinds.GetSlot(key);
-            if (slot == LogicalSlot.None) return false;
+            if (pressed == LogicalSlot.None) return false;
 
             bool advanced = false;
             lock (_sync)
             {
                 if (_steps.Count == 0) return false;
-                if (StepMatches(_steps[_currentIndex], slot))
+
+                var cursor = new Cursor(_currentIndex, _firstPass);
+                int skipped = 0;
+                for (int guard = 0; guard < _steps.Count; guard++)
                 {
-                    Advance(1);
-                    advanced = true;
-                }
-                else
-                {
-                    int nextIndex = (_currentIndex + 1) % _steps.Count;
-                    if (_steps.Count > 1 && StepMatches(_steps[nextIndex], slot))
+                    var step = _steps[cursor.Index];
+                    if (step.Slots.Contains(pressed))
                     {
-                        Advance(2);
+                        MoveTo(Next(cursor));
                         advanced = true;
+                        break;
                     }
+                    if (step.HasSlot && ++skipped > Lookahead) break;
+                    cursor = Next(cursor);
                 }
             }
 
@@ -98,36 +113,63 @@ namespace Gw2RotationHelper.Services
             return advanced;
         }
 
-        private bool StepMatches(RotationStep step, LogicalSlot pressed)
-        {
-            if (step == null) return false;
-            return _keybinds.StepMatchesSlot(step.Slot, pressed);
-        }
-
-        private void Advance(int count)
-        {
-            if (_steps.Count == 0) { _currentIndex = 0; return; }
-            _currentIndex = (_currentIndex + count) % _steps.Count;
-        }
-
+        /// <summary>The current step followed by the ones that come after it, in play order.</summary>
         public IReadOnlyList<RotationStep> GetUpcomingSteps(int count)
         {
             lock (_sync)
             {
                 var result = new List<RotationStep>();
                 if (_steps.Count == 0) return result;
+                var cursor = new Cursor(_currentIndex, _firstPass);
                 for (int i = 0; i < count; i++)
                 {
-                    int idx = (_currentIndex + i) % _steps.Count;
-                    result.Add(_steps[idx]);
+                    result.Add(_steps[cursor.Index]);
+                    cursor = Next(cursor);
                 }
                 return result;
             }
         }
 
+        private struct Cursor
+        {
+            public readonly int Index;
+            public readonly bool FirstPass;
+            public Cursor(int index, bool firstPass) { Index = index; FirstPass = firstPass; }
+        }
+
+        /// <summary>Step after the cursor. Once the rotation has wrapped, opener steps are skipped.</summary>
+        private Cursor Next(Cursor from)
+        {
+            int index = from.Index;
+            bool firstPass = from.FirstPass;
+            for (int guard = 0; guard <= _steps.Count; guard++)
+            {
+                index++;
+                if (index >= _steps.Count) { index = 0; firstPass = false; }
+                if (firstPass || !_hasLoopSteps || !_steps[index].Once) break;
+            }
+            return new Cursor(index, firstPass);
+        }
+
+        private void MoveTo(Cursor cursor)
+        {
+            _currentIndex = cursor.Index;
+            _firstPass = cursor.FirstPass;
+            _outOfCombatTime = TimeSpan.Zero;
+        }
+
+        private void Rewind()
+        {
+            _currentIndex = 0;
+            _firstPass = true;
+            _outOfCombatTime = TimeSpan.Zero;
+        }
+
+        private bool IsAtStart() => _currentIndex == 0 && _firstPass;
+
         private void RaiseStateChanged()
         {
-            try { StateChanged?.Invoke(this, EventArgs.Empty); } catch { }
+            try { StateChanged?.Invoke(this, EventArgs.Empty); } catch { /* a faulty listener must not stop the queue */ }
         }
     }
 }
